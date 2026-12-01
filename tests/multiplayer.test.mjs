@@ -100,7 +100,7 @@ test('team finishes every campaign scene and all five endings, alternating explo
   }
   assert.deepEqual(visited, new Set(Object.keys(stages)));
   assert.deepEqual(new Set(r.journal.endings), new Set(Object.keys(ENDINGS)));
-  assert.equal(challenges.size, 7);
+  assert.deepEqual(challenges, new Set(['wind', 'align', 'photo', 'entity-photo', 'throw', 'coaster', 'haul', 'car-panel']));
 });
 
 test('range and state validation, team capture, retry and save restoration', () => {

@@ -1,5 +1,22 @@
+import { carPaint, type CarColor } from './campaign-car-panel.ts';
 import { concoursePlan, exchangePulses, exchangeTranscript } from './concourse-plan.ts';
 import { roomDetails, stage, item, act, code, exit, note, hide, prop, noteKeys, rangeFlags, challenge } from './campaign-format.ts';
+
+// Keep campaign pickup IDs when placing the pieces in the rooms around the ladder.
+function placeLadderParts(plan: string) {
+  const rows = plan.trim().replace(/[1-4]/g, '.').split('\n').map(row => [...row]);
+  const parts = [[7, 4], [3, 2], [9, 4], [4, 7]];
+  for (const [index, [x, z]] of parts.entries()) {
+    if (rows[z]?.[x] !== '.') throw new Error('Blocked ladder part ' + (index + 1));
+    rows[z][x] = String(index + 1);
+  }
+  return rows.map(row => row.join('')).join('\n');
+}
+
+const parkedCars = ['blue', 'red', 'yellow', 'blue'] as const;
+function parkedCar(bay: number, color: CarColor) {
+  return { ...note('Bay ' + bay + ' • ' + color + ' sedan', 'A ' + color + ' car.', 'car'), color: carPaint[color] };
+}
 
 export const opening = [
   stage(
@@ -8,8 +25,8 @@ export const opening = [
     'The Lobby',
     'lobby',
     'The carpet gives under your shoes. Beyond the next corner, the same yellow wallpaper starts again.',
-    'Rebuild the service ladder, or answer the red phone in the east offices to open a way out below.',
-    concoursePlan,
+    'Find the broken ladder. Someone left its pieces in the rooms nearby.',
+    placeLadderParts(concoursePlan),
     {
       U: hide('Slip inside the archive locker', 'archive-locker'),
       P: note('Night filing roster', 'All the names in the returns ledger are yours. The last box is marked for collection tonight.', 'sign'),
@@ -50,7 +67,7 @@ export const opening = [
       ),
       N: note(
         'Maintenance slip',
-        'The key is still above the broken ladder. Two pieces in the west yellow rooms, one past the freestanding wall. The north passage leads to two more in the east offices. If you hear the red phone, there’s another way out.',
+        'The key is still above the broken ladder. Look on both sides of the partition near the ladder. If you hear the red phone, there’s another way out.',
       ),
     },
     'bacteria',
@@ -90,21 +107,25 @@ export const opening = [
     'Level 0 / Subfloor',
     'The Rooms Below',
     'lobby',
-    'An arrow is pencilled just above the skirting. Ceiling panels buzz on the other side of the wall.',
-    'Follow the marks to the maintenance vent.',
+    'Black arrows point through the low rooms. Beyond them someone has set a table for one.',
+    'Follow the black arrows to the furnished room. Look for a loose vent by the table.',
     `
 #################
-#@..............#
+#@.a............#
 #...............#
 #...............#
 #...............#
 #...............#
-#...............#
-#..............V#
+#..b........r...#
+#.........c..tFV#
 #..H............#
 #################`,
     {
-      A: prop('light', 0xe6b051),
+      a: prop('sign', 0x292823, '→', -Math.PI / 2),
+      b: prop('sign', 0x292823, '←', Math.PI),
+      c: prop('sign', 0x292823, '←', -Math.PI / 2),
+      r: prop('chair'), t: prop('table'),
+      F: item('Flashlight', 'torch', 'flashlight', 'The switch clicks. Press F to light the beam.'),
       H: hide('Hide in the service cabinet'),
       V: exit('Crawl into the garage vent', 'garage', [], 'vent'),
     },
@@ -114,30 +135,28 @@ export const opening = [
     'Level 1 / Deck A',
     'Habitable Zone',
     'garage',
-    'Every parking bay is empty except four. The elevator wants four digits.',
-    'Read the numbered parking bays and use the legend beside the elevator.',
+    'Four cars sit under the concrete beams. The lift panel has four colored buttons.',
+    'Find the car bay beyond the pillars. Bring its colors back to the lift.',
     `
 #####################
-#..R..#..B..#...E.K.#
-#.....#.....#.......#
+#.....#.........E.K.#
+#..A..#......@......#
+#..F..............N.#
+###########..########
 #...................#
 #.##..##..##..##....#
-#.##..##..##..##..N.#
 #...................#
-#.....#.....#.......#
-#..G..#..Y..#.......#
-#................@..#
+#..R...B...G...Y....#
+#...................#
 #####################`,
     {
-      R: { ...note('Bay 01 • red sedan', 'The first bay holds a red sedan.', 'car'), color: 0xb43a31 },
-      B: { ...note('Bay 02 • blue sedan', 'The second bay holds a blue sedan.', 'car'), color: 0x416fa6 },
-      G: { ...note('Bay 03 • green sedan', 'The third bay holds a green sedan.', 'car'), color: 0x657f4a },
-      Y: { ...note('Bay 04 • yellow sedan', 'The fourth bay holds a yellow sedan.', 'car'), color: 0xd4ae38 },
-      N: note(
-        'Lift service legend',
-        'Bay transponder digits: yellow 8, red 2, green 6, blue 4. Enter the digits in bay order, 01 through 04.',
-      ),
-      K: code('Call the car lift', '2468', 'garage-lift', 'The lift shudders awake.'),
+      R: parkedCar(1, parkedCars[0]), B: parkedCar(2, parkedCars[1]),
+      G: parkedCar(3, parkedCars[2]), Y: parkedCar(4, parkedCars[3]),
+      N: note('Lift call instructions', 'Press the matching color once for every car on this deck.'),
+      F: item('Flashlight', 'torch', 'flashlight', 'A spare flashlight. Press F to switch it on.'),
+      A: item('Almond water', 'almond-deck-a', 'bottle', 'A sealed bottle from the parking attendant’s desk.'),
+      K: challenge(act('Call the car lift', 'garage-lift', 'terminal', 'The lift shudders awake.'),
+        { kind: 'car-panel', cars: parkedCars }),
       E: exit('Ride to the lower deck', 'garagekeys', ['garage-lift'], 'elevator'),
     },
   ),

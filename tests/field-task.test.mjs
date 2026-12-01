@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { FieldChallenge } from '../src/campaign-challenges.ts';
 
-class Element {
+class Element extends EventTarget {
   dataset = {};
   style = {};
   children = [];
@@ -15,7 +15,7 @@ class Element {
   }
 }
 before(() => {
-  globalThis.document = { body: new Element(), createElement: () => new Element() };
+  globalThis.document = Object.assign(new EventTarget(), { body: new Element(), createElement: () => new Element() });
 });
 after(() => {
   delete globalThis.document;
@@ -31,6 +31,28 @@ const frame = (overrides = {}) => ({
   ...overrides,
 });
 const object = (kind) => ({ kind: 'switch', name: 'Fixture', challenge: { kind } });
+
+test('car panel rejects a wrong count, ignores paused and repeated keys, and accepts a reordered retry', () => {
+  const task = new FieldChallenge();
+  const panel = { ...object('car-panel'), challenge: { kind: 'car-panel', cars: ['red', 'blue', 'blue', 'yellow'] } };
+  task.start(panel, () => {});
+  const colorKey = (letter, repeat = false) => document.dispatchEvent(
+    Object.assign(new Event('keydown'), { code: 'Key' + letter, repeat }),
+  );
+  for (const letter of 'RGBY') colorKey(letter);
+  assert.notEqual(task.tick(frame()), 'done');
+  task.setPaused(true);
+  colorKey('G');
+  task.setPaused(false);
+  colorKey('Y');
+  colorKey('Y', true);
+  colorKey('B');
+  colorKey('R');
+  assert.notEqual(task.tick(frame()), 'done');
+  colorKey('B');
+  assert.equal(task.tick(frame()), 'done');
+  task.clear();
+});
 
 test('physical tasks require matching input, visibility, delivery distance and timing', () => {
   const task = new FieldChallenge();

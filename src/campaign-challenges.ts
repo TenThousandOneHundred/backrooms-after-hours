@@ -1,7 +1,9 @@
+import { matchesCarCall, type CarColor } from './campaign-car-panel.ts';
 import type { GameObject } from './campaign';
 
 export type Challenge =
   | { kind: 'wind' | 'align' | 'photo' | 'entity-photo' | 'throw' | 'coaster' }
+  | { kind: 'car-panel'; cars: readonly CarColor[] }
   | { kind: 'haul'; destination: string; delivery: string };
 
 export type ChallengeFrame = {
@@ -22,7 +24,10 @@ type Active = {
   released: boolean;
 };
 
+const buttonKeys: Readonly<Record<string, CarColor | undefined>> = { KeyR: 'red', KeyG: 'green', KeyB: 'blue', KeyY: 'yellow' };
+
 const actionLabel = {
+  'car-panel': 'LIFT CALL',
   wind: 'VALVE CONTROL',
   align: 'M.E.G. CALIBRATION',
   photo: 'VIEWFINDER / 35 MM',
@@ -34,6 +39,7 @@ const actionLabel = {
 
 export class FieldChallenge {
   private current?: Active;
+  private carButtons: CarColor[] = [];
   private display?: HTMLElement;
   private marker?: HTMLElement;
   private bar?: HTMLElement;
@@ -67,14 +73,42 @@ export class FieldChallenge {
     gauge.append(this.bar, this.marker);
     this.text = document.createElement('span');
     this.text.className = 'field-task-instruction';
-    root.append(heading, title, gauge, this.text);
+    root.append(heading, title);
+    if (spec.kind === 'car-panel') {
+      const panel = document.createElement('div');
+      panel.className = 'car-call-buttons';
+      for (const color of ['red', 'green', 'blue', 'yellow'] as const) {
+        const lamp = document.createElement('button');
+        lamp.type = 'button';
+        lamp.dataset.color = color;
+        lamp.textContent = color;
+        lamp.addEventListener('click', () => this.pushColor(color));
+        panel.append(lamp);
+      }
+      root.append(panel);
+      document.addEventListener('keydown', this.enterColor);
+    }
+    root.append(gauge, this.text);
     document.body.append(root);
     this.display = root;
+  }
+  private enterColor = (event: KeyboardEvent) => {
+    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+    const color = buttonKeys[event.code];
+    if (color) this.pushColor(color);
+  };
+  private pushColor(color: CarColor) {
+    const spec = this.current?.spec;
+    if (spec?.kind === 'car-panel' && !this.display?.hidden && this.carButtons.length < spec.cars.length) {
+      this.carButtons.push(color);
+    }
   }
   setPaused(paused: boolean) {
     if (this.display) this.display.hidden = paused;
   }
   clear() {
+    if (this.current?.spec.kind === 'car-panel') document.removeEventListener('keydown', this.enterColor);
+    this.carButtons = [];
     this.cleanup?.();
     this.cleanup = undefined;
     this.display?.remove();
@@ -108,7 +142,17 @@ export class FieldChallenge {
       instruction = '',
       amount = 0,
       indicator = 0;
-    if (spec.kind === 'haul') {
+    if (spec.kind === 'car-panel') {
+      if (this.carButtons.length === spec.cars.length) {
+        if (matchesCarCall(spec.cars, this.carButtons)) return 'done';
+        this.carButtons = [];
+        task.miss = 1.5;
+      }
+      amount = this.carButtons.length / spec.cars.length;
+      const status = this.carButtons.length ? this.carButtons.join(' · ') :
+        task.miss > 0 ? 'Call rejected. Try again.' : 'One press per parked car.';
+      instruction = status + '   R red / G green / B blue / Y yellow';
+    } else if (spec.kind === 'haul') {
       frame.moveCargo();
       ready = frame.dropRange < 3.5;
       instruction = ready

@@ -11,7 +11,7 @@ const guides: Record<string, Guide> = {
     steps: [
       [
         'garage-lift',
-        'Read the four car colors in bay order. The legend by the elevator translates each color into a digit.',
+        'Check the four parked cars. Press the matching button on the lift panel once for each car.',
       ],
     ],
     exit: 'The car lift is here. Ride it down to Deck B.',
@@ -248,10 +248,10 @@ const leads: Record<string, string> = {
 
 const archiveReels = rangeFlags('tape', 16);
 const railHints = [
-  ['rail2', 'Search the north side of the west offices.'],
-  ['rail1', 'Follow the north corridor of the east offices.'],
-  ['rail3', 'Check the offices beside the red phone.'],
-  ['rail4', 'Search the west yellow rooms, past the freestanding wall.'],
+  ['rail2', 'Check the north wall behind the broken ladder.'],
+  ['rail1', 'Check the north corridor east of the ladder.'],
+  ['rail3', 'Check the other side of the partition east of the ladder.'],
+  ['rail4', 'Look just south of the ladder, near the locker.'],
 ];
 
 export function campaignObjective(stage: Stage, journal: Journal): { current: string; notes?: string[] } {

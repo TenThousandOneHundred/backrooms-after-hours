@@ -70,3 +70,26 @@
   transform: translateX(-50%);
   font-size: 30px;
 }
+
+.car-call-buttons {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.car-call-buttons button {
+  pointer-events: auto;
+  background: #34352f;
+  color: inherit;
+  font: inherit;
+  border: 0;
+  cursor: pointer;
+  flex: 1;
+  padding: 4px 0;
+  border-top: 5px solid var(--lamp);
+  text-align: center;
+  text-transform: uppercase;
+}
+.car-call-buttons [data-color='red'] { --lamp: #da574a; }
+.car-call-buttons [data-color='green'] { --lamp: #8ea957; }
+.car-call-buttons [data-color='blue'] { --lamp: #678ed8; }
+.car-call-buttons [data-color='yellow'] { --lamp: #e9c454; }

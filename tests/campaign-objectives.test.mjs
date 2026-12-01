@@ -2,14 +2,111 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { stages } from '../src/campaign.ts';
 import { campaignObjective } from '../src/campaign-objectives.ts';
+import { carPaint, matchesCarCall } from '../src/campaign-car-panel.ts';
 import { exchangePulses, exchangeTranscript } from '../src/concourse-plan.ts';
 import { Expedition } from '../src/multiplayer/expedition.ts';
-import { freshProgress } from '../src/game-state.ts';
+import { freshProgress, loadProgress } from '../src/game-state.ts';
 import { TILE } from '../src/game-entity.ts';
 
 function objective(stage, flags, endings = []) {
   return campaignObjective(stages[stage], { flags, endings });
 }
+
+test('a team resumes a published v1 ladder save and reaches parking through the upper vent', (t) => {
+  const legacy = {
+    version: 1, stage: 'lobby', flags: ['rail2', 'rail4'], endings: [],
+    completed: ['lobby/lobby-rail2', 'lobby/lobby-rail4'],
+    inventory: { rail2: 'Lower rung assembly', rail4: 'Right ladder rail' },
+    checkpoint: { x: 16 * TILE, z: 3 * TILE, yaw: 0.2, pitch: 0.1 },
+  };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true, value: { getItem: () => JSON.stringify(legacy) },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  const saved = loadProgress();
+  assert.deepEqual(saved.completed, legacy.completed);
+  assert.deepEqual(saved.checkpoint, legacy.checkpoint);
+  const room = new Expedition();
+  const host = room.add(), guest = room.add();
+  room.start(saved);
+  const use = (slot, id) => {
+    const object = stages[room.journal.stage].objects.find((entry) => entry.id === id);
+    assert.ok(object, id);
+    room.command(slot, room.epoch, {
+      type: 'pose',
+      pose: { ...room.players.get(slot), x: object.x * TILE, z: object.z * TILE },
+    });
+    room.command(slot, room.epoch, { type: 'use', id });
+  };
+  use(guest, 'lobby-lobby-key');
+  use(host, 'lobby-E');
+  assert.deepEqual(room.journal.flags, legacy.flags);
+  assert.equal(room.journal.stage, 'lobby');
+  use(guest, 'lobby-rail3');
+  use(host, 'lobby-rail1');
+  use(guest, 'lobby-ladder-built');
+  assert.deepEqual(room.journal.flags, ['ladder-built']);
+  assert.deepEqual(room.journal.inventory, {});
+  use(host, 'lobby-lobby-key');
+  use(guest, 'lobby-E');
+  assert.equal(room.journal.stage, 'pitwalk');
+  use(host, 'pitwalk-V');
+  assert.equal(room.journal.stage, 'garage');
+});
+
+test('the garage lift accepts the observed car colors in any order, including repeated colors', () => {
+  const stage = stages.garage;
+  const panel = stage.objects.find((o) => o.gives?.includes('garage-lift'));
+  assert.equal(panel.challenge.kind, 'car-panel');
+  const { cars } = panel.challenge;
+  const parked = stage.objects.filter((o) => o.model === 'car');
+  const observed = parked.map((o) => o.name.toLowerCase().match(/\b(red|green|blue|yellow)\b/)?.[1]);
+  assert.equal(cars.length, 4);
+  assert.equal(new Set(cars).size, 3);
+  assert.deepEqual([...observed].sort(), [...cars].sort());
+  assert.deepEqual(parked.map((o) => o.color), observed.map((color) => carPaint[color]));
+  const decoy = ['red', 'green', 'blue', 'yellow'].find((color) => !cars.includes(color));
+  assert.equal(matchesCarCall(cars, [...cars].reverse()), true);
+  assert.equal(matchesCarCall(cars, [decoy, ...cars.slice(1)]), false);
+  assert.equal(matchesCarCall(cars, [...new Set(cars)]), false);
+  assert.equal(matchesCarCall(cars, [...cars, cars[0]]), false);
+  assert.match(objective('garage', ['garage-lift']).current, /lift|elevator/i);
+  assert.deepEqual(stage.objects.find((o) => o.target === 'garagekeys').need, ['garage-lift']);
+});
+
+test('both early routes offer a usable torch and garage supplies are optional', () => {
+  for (const stage of [stages.lower, stages.garage]) {
+    const torch = stage.objects.find((o) => o.kind === 'pickup' && o.gives?.includes('torch'));
+    assert.equal(torch?.model, 'flashlight', stage.id);
+    assert.deepEqual(torch.need ?? [], []);
+    assert.ok(stage.objects.filter((o) => o.target).every((o) => !o.need?.includes('torch')));
+  }
+  const water = stages.garage.objects.find((o) => o.kind === 'pickup' && /almond/i.test(o.name));
+  assert.ok(water?.gives.length);
+  assert.notDeepEqual(water.gives, stages.garagekeys.objects.find((o) => /almond/i.test(o.name)).gives);
+});
+
+test('a team with the old completed numeric garage panel can immediately take the lift', () => {
+  const room = new Expedition();
+  const host = room.add();
+  const saved = {
+    ...freshProgress('garage'),
+    flags: ['garage-lift'],
+    completed: ['garage/garage-garage-lift'],
+  };
+  room.start(saved);
+  const exit = stages.garage.objects.find((o) => o.target === 'garagekeys');
+  room.command(host, room.epoch, {
+    type: 'pose',
+    pose: { ...room.players.get(host), x: exit.x * TILE, z: exit.z * TILE },
+  });
+  room.command(host, room.epoch, { type: 'use', id: exit.id });
+  assert.equal(room.journal.stage, 'garagekeys');
+});
 
 test('both Level 0 routes remain legible after an out-of-order pickup and on legacy saves', () => {
   assert.equal(objective('lobby', []).notes.length, 2);

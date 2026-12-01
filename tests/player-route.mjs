@@ -4,11 +4,13 @@ import { stages, endByStage } from './campaign-itinerary.mjs';
 // All progression uses DOM movement, interaction, keypad, retry and ending controls.
 // Pass {lobbyOnly:true} in a separate fresh profile to verify stalking, hiding,
 // the Bacteria's decoded attack plate and death-checkpoint recovery.
+// Pass {earlyRoute:'upper'} or {earlyRoute:'lower'} to walk from a fresh lobby to Deck B.
 // A fixed-step animation clock accelerates the run. GPU frames are sampled per
 // scene; this is a control/playability test, separate from visual frame-rate QA.
-export async function runRoute({ lobbyOnly = false } = {}) {
+export async function runRoute({ lobbyOnly = false, earlyRoute = '' } = {}) {
   const { Game, playerSpeed } = await import('/src/game.ts');
   const { TILE } = await import('/src/world.ts');
+  const { crossesPartition } = await import('/src/level-zero-rooms.ts');
   const results = {
     stages: [],
     endings: [],
@@ -144,6 +146,8 @@ export async function runRoute({ lobbyOnly = false } = {}) {
           node = encode(nx, nz),
           tile = map[nz]?.[nx];
         if (!tile || tile === '#' || (tile === 'X' && !(node === goal && allowPit))) continue;
+        if (crossesPartition(game.stage.id, cx, cz, nx, nz, 0.27 / TILE) ||
+            ![0.25, 0.5, 0.75, 1].every(t => game.canStand((cx + t * dx) * TILE, (cz + t * dz) * TILE))) continue;
         const enemy = game.encounter;
         let risk = 0;
         if (enemy && game.grace < 1.5) {
@@ -197,6 +201,10 @@ export async function runRoute({ lobbyOnly = false } = {}) {
       }
     }
     if (spec.kind === 'wind') hold('KeyE', true);
+    if (spec.kind === 'car-panel') {
+      for (const color of spec.cars) press('Key' + color[0].toUpperCase());
+      advance(0.09);
+    }
     if (spec.kind === 'coaster' && !game.state.flashlight) press('KeyF');
     for (let n = 0; n < 1250 && game.mode === 'playing' && document.querySelector('.field-task'); n++) {
       const form = document.querySelector('.field-task');
@@ -452,25 +460,31 @@ export async function runRoute({ lobbyOnly = false } = {}) {
         haunts: results.haunts,
       };
     }
-    for (let index = 0; index < stages.length; index++) {
-      const id = stages[index],
-        next = stages[index + 1],
+    const itinerary = earlyRoute
+      ? ['lobby', 'pitwalk', ...(earlyRoute === 'lower' ? ['lower'] : []), 'garage', 'garagekeys']
+      : stages;
+    for (let index = 0; index < itinerary.length; index++) {
+      const id = itinerary[index],
+        next = itinerary[index + 1],
         stage = game.stage;
       if (stage.id !== id) throw Error(`Expected ${id}; loaded ${stage.id}`);
+      if (earlyRoute && id === 'garagekeys') return { ...results, arrived: id };
       if (id === 'dark' && !results.checks.includes('LiDAR')) {
         press('KeyF');
       }
       results.stages.push(id);
-      console.info(`ROUTE ${index + 1}/${stages.length} ${id} (${results.retries} retries)`);
+      console.info(`ROUTE ${index + 1}/${itinerary.length} ${id} (${results.retries} retries)`);
       let failures = 0;
       while (game.stage.id === id && game.mode !== 'ending') {
         if (++failures > 110)
           throw Error(
             `Repeated failure at ${id} (${results.retries} retries; last input ${game.target?.id}; flags ${game.state.flags.slice(-6)})`,
           );
-        const candidates = stage.objects.filter(
+        let candidates = stage.objects.filter(
           (o) => ['pickup', 'code', 'switch'].includes(o.kind) && game.eligible(o) && !game.done(o),
         );
+        if (earlyRoute && id === 'lobby') candidates = candidates.filter(o =>
+          o.gives?.some(flag => /^rail[1-4]$/.test(flag) || flag === 'ladder-built' || flag === 'lobby-key'));
         candidates.sort(
           (a, b) =>
             Math.hypot(a.x * TILE - game.x, a.z * TILE - game.z) -
@@ -479,7 +493,9 @@ export async function runRoute({ lobbyOnly = false } = {}) {
         const finish = stage.objects.find(
           (o) => o.kind === 'ending' && o.ending === endByStage[id] && game.eligible(o),
         );
-        const exit = stage.objects.find((o) => o.kind === 'exit' && o.target === next && game.eligible(o));
+        const exits = stage.objects.filter(o => o.kind === 'exit' && o.target === next && game.eligible(o));
+        const distance = o => Math.hypot(o.x * TILE - game.x, o.z * TILE - game.z);
+        const exit = exits.sort((a, b) => distance(a) - distance(b))[0];
         const target = candidates[0] ?? finish ?? exit;
         if (!target) throw Error(`No unlocked progression from ${id} to ${next}`);
         if (id === 'plastic' && target.kind === 'exit') {
@@ -487,7 +503,7 @@ export async function runRoute({ lobbyOnly = false } = {}) {
           if (!go({ x: 18, z: 4 }, true) || !go({ x: 23, z: 3 }, true)) continue;
         }
         go(target);
-        if (id === 'lobby' && target.kind === 'pickup' && !results.checks.includes('checkpoint')) {
+        if (!earlyRoute && id === 'lobby' && target.kind === 'pickup' && !results.checks.includes('checkpoint')) {
           release();
           press('Escape');
           const x = game.x,
