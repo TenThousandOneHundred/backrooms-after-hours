@@ -390,11 +390,42 @@ h1 span + span {
 }
 .hud-top b {
   display: block;
-  font: 600 27px/1.2 var(--display);
+  font: 600 23px/1.2 var(--display);
 }
 .hud-actions {
   pointer-events: auto;
-  opacity: 0.7;
+}
+#location-card,
+.hud-actions {
+  opacity: 0;
+  transition: opacity .45s ease;
+}
+#notes-hint {
+  display: block;
+  margin-top: 5px;
+  font: 400 10px var(--mono);
+}
+.arriving #location-card,
+.full-hud #location-card,
+.full-hud .hud-actions,
+#hud:not(.mouse-captured) .hud-actions:hover,
+.hud-actions:focus-within {
+  opacity: 1;
+}
+#hud:not(.full-hud) :is(#hud-objective, .life-count),
+#hud:not(.full-hud, .using-stamina) .stamina-row,
+#hud:not(.full-hud, .low-sanity) .sanity-row,
+#hud:not(.full-hud) #mic-hud:not(.active),
+#hud.spectating :is(#reticle, #interact, #hud-objective, #hud-notice),
+#hud:not(.full-hud, .has-target) #reticle {
+  display: none;
+}
+#hud.monster-hud:not(.spectating) #hud-objective {
+  display: inline;
+}
+.pack-status {
+  color: var(--muted);
+  font: 400 12px/1.6 var(--mono);
 }
 .micro {
   color: var(--amber);
@@ -471,16 +502,23 @@ meter::-moz-meter-bar {
 #interact {
   position: absolute;
   left: 50%;
-  top: 57%;
+  top: calc(50% + 21px);
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 7px 12px;
-  background: rgba(10, 13, 11, 0.8);
-  font: 500 12px var(--mono);
-  border: 1px solid #ddd7;
-  white-space: nowrap;
+  width: max-content;
+  max-width: min(78vw, 32em);
+  color: #f6f5e9;
+  font: 500 13px/1.4 Arial, sans-serif;
+  text-shadow: 0 1px 3px #000, 0 1px 6px #000;
+}
+#interact kbd {
+  flex-shrink: 0;
+  min-width: 21px;
+  height: 21px;
+  border: 1px solid #e6e3cec0;
+  background: #282922be;
 }
 kbd {
   display: inline-grid;

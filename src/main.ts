@@ -19,14 +19,17 @@ function selectedDifficulty(id: string) {
 }
 const enter = el<HTMLButtonElement>('enter');
 const settingsKey = 'backrooms-after-hours:settings';
-const defaults: GameSettings = { volume: 0.65, sensitivity: 1, quality: 'auto', headBob: true };
-function readSettings(): GameSettings {
+type Preferences = GameSettings & { fullHUD: boolean; fov: number };
+const defaults: Preferences = { volume: 0.65, sensitivity: 1, quality: 'auto', headBob: true, fov: 64, fullHUD: false };
+function readSettings(): Preferences {
   try {
     const data = JSON.parse(localStorage.getItem(settingsKey) || '{}');
     return {
       volume: typeof data.volume === 'number' ? Math.min(1, Math.max(0, data.volume)) : defaults.volume,
       sensitivity: typeof data.sensitivity === 'number' ? Math.min(2, Math.max(0.25, data.sensitivity)) : 1,
       quality: graphicsQuality(data.quality),
+      fov: Number.isFinite(data.fov) ? Math.max(50, Math.min(85, data.fov)) : defaults.fov,
+      fullHUD: data.fullHUD === true,
       headBob:
         typeof data.headBob === 'boolean'
           ? data.headBob
@@ -37,6 +40,7 @@ function readSettings(): GameSettings {
   }
 }
 const settings = readSettings();
+hud.classList.toggle('full-hud', settings.fullHUD);
 const horror = new Horror();
 horror.setVolume(settings.volume);
 let lastVolume = settings.volume || 0.65;
@@ -56,6 +60,8 @@ let returnTo = 'home';
 let previousFocus: HTMLElement | null = null;
 let inventory: string[] = [];
 let fieldNotes: string[] = [];
+let lastStage = '';
+let locationTimer = 0;
 let toastTimer = 0;
 const safe = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -122,6 +128,7 @@ function refreshMic(volume = 0, heard = false) {
   const meter = el<HTMLMeterElement>('mic-level');
   meter.value = live ? volume : 0;
   meter.hidden = !live;
+  el('mic-hud').classList.toggle('active', mic.state !== 'off');
   el('mic-hud').classList.toggle('heard', live && heard);
 }
 function syncMic() {
@@ -154,7 +161,8 @@ function persistSettings() {
     /* Settings still apply in this session. */
   }
   horror.setVolume(settings.volume);
-  game?.applySettings({ ...settings });
+  game?.applySettings(settings);
+  hud.classList.toggle('full-hud', settings.fullHUD);
   voiceRoom?.setVolume(settings.volume);
   updateSound();
 }
@@ -235,11 +243,13 @@ function closeSubmenu() {
 const controls = [
   ['Move', ['W', 'A', 'S', 'D']],
   ['Look', ['Mouse']],
+  ['Turn left / right', ['←', '→']],
+  ['Look up / down', ['PgUp', 'PgDn']],
   ['Interact / pull closet door', ['E']],
   ['Flashlight / lidar', ['F']],
   ['Toggle mic for monsters and nearby teammates', ['M']],
   ['Hold to use the co-op walkie-talkie', ['V']],
-  ['Sprint / crouch into low cover', ['Shift', 'C']],
+  ['Sprint / crouch into low cover', ['Shift', 'C / Ctrl']],
   ['Jump', ['Space']],
   ['Field notes and inventory', ['Tab']],
   ['Almond water / energy bar', ['1', '2']],
@@ -317,6 +327,10 @@ function settingsMenu() {
       '<div class="setting"><label for="sensitivity">Mouse sensitivity</label><div><input id="sensitivity" type="range" min="25" max="200" step="5" value="' +
       Math.round(settings.sensitivity * 100) +
       '"><output id="sens-out"></output></div></div>' +
+      '<div class="setting"><label for="fov">Vertical field of view</label><div><input id="fov" type="range" min="50" max="85" value="' +
+      settings.fov + '"><output id="fov-out"></output></div></div>' +
+      '<div class="setting"><label for="full-hud">Always show objectives and vitals</label><input type="checkbox" id="full-hud" ' +
+      (settings.fullHUD ? 'checked' : '') + '></div>' +
       '<div class="setting"><label for="quality">Graphics quality</label><select id="quality"><option value="auto">Auto (adaptive resolution)</option><option value="high">High</option><option value="standard">Standard</option><option value="performance">Performance</option></select></div>' +
       '<div class="setting"><label for="head-bob">Head movement</label><input type="checkbox" id="head-bob" ' +
       (settings.headBob ? 'checked' : '') +
@@ -338,6 +352,18 @@ function settingsMenu() {
   const outputs = () => {
     el('vol-out').textContent = Math.round(settings.volume * 100) + '%';
     el('sens-out').textContent = settings.sensitivity.toFixed(2) + '×';
+  };
+  const fov = el<HTMLInputElement>('fov');
+  const fullHUD = el<HTMLInputElement>('full-hud');
+  el('fov-out').textContent = settings.fov + '°';
+  fov.oninput = () => {
+    settings.fov = Number(fov.value);
+    el('fov-out').textContent = settings.fov + '°';
+    persistSettings();
+  };
+  fullHUD.onchange = () => {
+    settings.fullHUD = fullHUD.checked;
+    persistSettings();
   };
   outputs();
   vol.oninput = () => {
@@ -404,9 +430,11 @@ function showInventory() {
   game.pause();
   showPanel(
     'inventory',
-    'FIELD EQUIPMENT',
+    el('hud-label').textContent + ' / ' + el('hud-name').textContent,
     'Inventory',
-    '<h3>Field notes</h3><ul class="field-notes" id="field-notes"></ul>' + (inventory.length
+    '<p class="pack-status">' + safe(el('hud-lives').textContent ?? '') +
+      ' · Stamina ' + el<HTMLMeterElement>('stamina').value + '% · Sanity ' + el<HTMLMeterElement>('sanity').value + '%</p>' +
+      '<h3>Field notes</h3><ul class="field-notes" id="field-notes"></ul>' + (inventory.length
       ? '<div class="item-list">' +
           inventory.map((v) => '<span class="item">' + safe(v) + '</span>').join('') +
           '</div>'
@@ -445,9 +473,16 @@ const callbacks: GameCallbacks = {
     if (angle !== undefined) arrow.style.transform = 'translate(-50%, -50%) rotate(' + angle + 'rad)';
   },
   hud: (h) => {
-    el('hud-bag').hidden = !!voiceRoom?.isMonster;
+    el('hud-bag').hidden = el('notes-hint').hidden = !!voiceRoom?.isMonster;
+    hud.classList.toggle('monster-hud', !!voiceRoom?.isMonster);
     refreshMic(h.voice, h.heardVoice);
     el('hud-lives').textContent = voiceRoom?.isMonster ? 'The Bacteria' : difficultyName(h.difficulty) + ' · ' + lifeCount(h.lives);
+    if (lastStage !== h.stage) {
+      lastStage = h.stage;
+      hud.classList.add('arriving');
+      window.clearTimeout(locationTimer);
+      locationTimer = window.setTimeout(() => hud.classList.remove('arriving'), 4500);
+    }
     el('hud-label').textContent = h.label;
     el('hud-name').textContent = (activeMod?.stages ?? campaign?.stages)?.[h.stage]?.name ?? h.stage;
     el('hud-objective').textContent = h.objective;
@@ -459,7 +494,11 @@ const callbacks: GameCallbacks = {
     }
     const prompt = el('interact');
     prompt.hidden = !h.prompt;
-    prompt.querySelector('span')!.textContent = h.prompt;
+    hud.classList.toggle('has-target', !!h.prompt);
+    hud.classList.toggle('using-stamina', h.stamina < 100);
+    hud.classList.toggle('low-sanity', h.sanity <= 35);
+    const action = prompt.querySelector('span')!;
+    if (action.textContent !== h.prompt) action.textContent = h.prompt;
     el<HTMLMeterElement>('stamina').value = h.stamina;
     el<HTMLMeterElement>('sanity').value = h.sanity;
     inventory = h.items;
@@ -475,6 +514,8 @@ const callbacks: GameCallbacks = {
     if (screen === 'playing') {
       horror.stopScare();
       mode = 'playing';
+      el('spectator-status').hidden = true;
+      hud.classList.remove('spectating');
       syncMic();
       home.hidden = true;
       hud.hidden = false;
@@ -484,7 +525,9 @@ const callbacks: GameCallbacks = {
     if(screen==='spectating'){
       mode='spectating';hidePanel();hud.hidden=false;
       el('hud-notice').hidden=true;
-      el('hud-objective').textContent=(detail??'You were caught.')+ ((game?.livesRemaining ?? 0) > 0 ? ' Returning to the level entrance…' : voiceRoom?.state?.hunt ? ' Out of lives. Watching the remaining explorers.' : ' Out of lives. You rejoin when a teammate reaches the next level.');
+      hud.classList.add('spectating');
+      el('spectator-status').hidden = false;
+      el('spectator-status').textContent=(detail??'You were caught.')+ ((game?.livesRemaining ?? 0) > 0 ? ' Returning to the level entrance…' : voiceRoom?.state?.hunt ? ' Out of lives. Watching the remaining explorers.' : ' Out of lives. You rejoin when a teammate reaches the next level.');
       el('interact').hidden=true;
       return;
     }
@@ -577,6 +620,7 @@ async function startRun(resume: boolean, mod?: InstalledMod, difficulty = select
     hidePanel();
     game?.dispose();
     activeMod = mod;
+    lastStage = '';
     game = new runtime!.Game(el<HTMLCanvasElement>('world'), callbacks, mod);
     game.applySettings({ ...settings });
     game.start(resume, difficulty);
@@ -616,6 +660,7 @@ async function multiplayer(invitedCode?: string) {
       prepare:async()=>{await Promise.all([loadRuntime(), (await import('./multiplayer/explorers')).loadExplorer()]);},
       enter:room=>{
         roomMicEnabled=false; radioHeld=false; voiceRoom=room; room.setVolume(settings.volume);
+        lastStage = '';
         activeMod=undefined; horror.unlock(); horror.preload(); horror.clear();
         game=new runtime!.Game(el<HTMLCanvasElement>('world'), callbacks, undefined, room);
         game.applySettings(settings); game.start(false);
@@ -756,6 +801,9 @@ window.addEventListener('keyup', e => { if(e.code==='KeyV') releaseRadio(); }, t
 window.addEventListener('blur', releaseRadio);
 document.addEventListener('visibilitychange', () => { if(document.hidden) releaseRadio(); });
 document.addEventListener('fullscreenchange', updateFullscreen);
+document.addEventListener('pointerlockchange', () => {
+  hud.classList.toggle('mouse-captured', document.pointerLockElement === el('world'));
+});
 document.addEventListener(
   'keydown',
   (event) => {

@@ -61,7 +61,7 @@
     </div>
     <div id="hud" hidden>
       <div class="hud-top">
-        <div><span id="hud-label" class="micro"></span><b id="hud-name"></b></div>
+        <div id="location-card"><span id="hud-label" class="micro"></span><b id="hud-name"></b><small id="notes-hint">Tab · Field notes</small></div>
         <div class="hud-actions">
           <button id="hud-bag" class="icon-button" type="button" aria-label="Open field notes and inventory" title="Field notes and inventory (Tab)">
             <span data-icon="bag"></span></button
@@ -70,19 +70,20 @@
           </button>
         </div>
       </div>
-      <div id="reticle"></div>
+      <div id="reticle" aria-hidden="true"></div>
       <div id="hunt-bearing" hidden aria-label="Direction of nearby sound"><i></i></div>
-      <div id="interact" hidden><kbd>E</kbd><span></span></div>
+      <div id="interact" role="status" hidden><kbd>E</kbd><span></span></div>
       <div class="hud-bottom">
         <div class="objective">
           <span id="hud-notice" hidden></span>
-          <span class="micro">CURRENT OBJECTIVE</span><span id="hud-objective"></span>
+          <span id="hud-objective"></span>
+          <span id="spectator-status" role="status" hidden></span>
         </div>
         <div class="vitals">
-          <div><span id="hud-lives"></span></div>
+          <div class="life-count"><span id="hud-lives"></span></div>
           <div id="mic-hud"><span id="mic-label">Mic off</span><kbd>M</kbd><meter id="mic-level" min="0" max="100" value="0" aria-label="Microphone loudness" hidden></meter></div>
-          <div><span>Stamina</span><meter id="stamina" min="0" max="100" value="100"></meter></div>
-          <div><span>Sanity</span><meter id="sanity" min="0" max="100" value="100"></meter></div>
+          <div class="stamina-row"><span>Stamina</span><meter aria-label="Stamina" id="stamina" min="0" max="100" value="100"></meter></div>
+          <div class="sanity-row"><span>Sanity</span><meter aria-label="Sanity" id="sanity" min="0" max="100" value="100"></meter></div>
         </div>
       </div>
     </div>

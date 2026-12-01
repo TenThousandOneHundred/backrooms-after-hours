@@ -11,7 +11,7 @@ export { loadResidents } from './residents';
 export { loadBacteria } from './bacteria';
 import { ENDINGS, START, stages as campaignStages, type GameObject, type Stage } from './campaign';
 import { buildWorld, terrainHeight, TILE } from './world';
-import { Encounter, canStandAt, clearSight, playerSpeed, tileAt } from './game-entity';
+import { Encounter, canStandAt, clearSight, playerSpeed as chasePace, tileAt } from './game-entity';
 import { Soundscape } from './game-sound';
 import { Explorers } from './multiplayer/explorers';
 import type { Room } from './multiplayer/room';
@@ -31,6 +31,7 @@ export type GameSettings = {
   sensitivity: number;
   volume: number;
   headBob: boolean;
+  fov?: number;
   quality: GraphicsQuality;
 };
 export type GameHUD = {
@@ -89,6 +90,8 @@ const controls = new Set([
   'ArrowDown',
   'ArrowLeft',
   'ArrowRight',
+  'PageUp',
+  'PageDown',
   'ShiftLeft',
   'ShiftRight',
   'ControlLeft',
@@ -100,14 +103,16 @@ const controls = new Set([
   'Digit1',
   'Digit2',
 ]);
-export { playerSpeed };
+// The pursuit simulation is balanced against this terminal sprint speed.
+export const playerSpeed = { walk: 2.65, crouch: 1.3, sprint: chasePace.sprint };
+const eyeHeight = { stand: standingHeight - 0.18, crouch: crouchingHeight - 0.16 };
 const defaultSettings: GameSettings = { sensitivity: 1, volume: 0.65, headBob: true, quality: 'auto' };
 
 export class Game {
   private renderer: THREE.WebGLRenderer;
   private film: FilmCamera;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(70, 1, 0.06, 145);
+  private camera = new THREE.PerspectiveCamera(64, 1, 0.06, 145);
   private lamp = new THREE.SpotLight(0xffefd7, 0, 29, 0.54, 0.78, 1.15);
   private lampTarget = new THREE.Object3D();
   private world?: ReturnType<typeof buildWorld>;
@@ -149,7 +154,8 @@ export class Game {
   }
   private lockerView?: { eye: THREE.Vector3; facing: number; yaw: number; pitch: number };
   private cycle = 0;
-  private footDist = 0;
+  private pace = 0;
+  private strideWeight = 0;
   private sprintLocked = false;
   private time = 0;
   private alarmTime = 0;
@@ -252,12 +258,18 @@ export class Game {
   }
   applySettings(settings: GameSettings) {
     const qualityChanged = this.settings.quality !== settings.quality;
+    const fov = clamp(settings.fov ?? 64, 50, 85);
     this.settings = {
       sensitivity: clamp(settings.sensitivity, 0.25, 2),
       volume: clamp(settings.volume, 0, 1),
       headBob: settings.headBob,
+      fov,
       quality: settings.quality,
     };
+    if (this.camera.fov !== fov) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
     if (qualityChanged) this.resolution = new AdaptiveResolution();
     this.renderer.shadowMap.enabled = this.settings.quality === 'high' || this.settings.quality === 'auto';
     this.sound.setVolume(this.settings.volume);
@@ -370,7 +382,7 @@ export class Game {
     this.vy = 0;
     this.grounded = true;
     this.cycle = 0;
-    this.footDist = 0;
+    this.pace = this.strideWeight = 0;
     this.crouchBlend = 0;
     this.sprintLocked = false;
     const saved = restore ? this.state.position : null;
@@ -443,6 +455,8 @@ export class Game {
     if (next === 'pause' || next === 'playing') this.challenge.setPaused(next === 'pause');
     else this.challenge.clear();
     this.mode = next;
+    this.pace = this.strideWeight = 0;
+    this.moving = this.sprinting = false;
     if (next !== 'playing') {
       this.voice = 0;
       this.heardTime = 0;
@@ -735,7 +749,7 @@ export class Game {
     if (!e || Math.hypot(e.x - this.x / TILE, e.z - this.z / TILE) >= 14) return false;
     const point = this.projected.copy(this.entityPoint(e, height)).project(this.camera);
     return point.z >= -1 && point.z <= 1 && Math.abs(point.x) <= frame && Math.abs(point.y) <= frame &&
-      clearSight(this.stage, this.x / TILE, this.z / TILE, e.x, e.z, this.y+(this.crouched()?.97:1.58),1.58,this.doors.travel);
+      clearSight(this.stage, this.x / TILE, this.z / TILE, e.x, e.z, this.y + (this.crouched() ? eyeHeight.crouch : eyeHeight.stand),1.58,this.doors.travel);
   }
   private entityLit(e = this.encounter, height = this.entityCenterHeight) {
     if (!this.lamp.intensity || !e) return false;
@@ -863,12 +877,14 @@ export class Game {
         .set(meshPos?.x ?? o.x * TILE, meshPos?.y ?? 1, meshPos?.z ?? o.z * TILE)
         .sub(this.camera.position);
       const horizontal = Math.hypot(this.vector.x, this.vector.z);
-      if (horizontal > TILE * 1.1 || !clearSight(this.stage, this.x / TILE, this.z / TILE, o.x, o.z))
+      const reach = o.kind === 'pickup' ? 2.35 : TILE * 1.1;
+      if (horizontal > reach || !clearSight(this.stage, this.x / TILE, this.z / TILE, o.x, o.z))
         continue;
       const dist = this.vector.length(),
         dot = this.vector.normalize().dot(this.direction);
-      const lax = horizontal < 0.84 ? -0.2 : horizontal < 1.75 ? 0.5 : 0.78;
-      if (dot < lax && horizontal > 0.52) continue;
+      // Allow close floor items in the lower part of the view, but never select behind the player.
+      const alignment = horizontal < 1.1 ? 0.14 : horizontal < 1.75 ? 0.63 : 0.88;
+      if (dot < alignment) continue;
       const rank = 3.8 * dot - 0.48 * dist - (this.done(o) && o.kind !== 'note' ? 0.25 : 0);
       if (rank > score) {
         best = o;
@@ -941,17 +957,23 @@ export class Game {
     this.crouchBlend = THREE.MathUtils.damp(this.crouchBlend, crouch ? 1 : 0, 12, dt);
     if (this.stage.id==='lobby' && !coverFits(this.x,this.z,false,this.y,this.doors.travel))
       this.crouchBlend = 1;
-    const bob =
-      this.settings.headBob && moving && this.grounded && !this.hidden ? Math.sin(this.cycle) * 0.027 : 0;
+    const walking = moving && this.grounded && !this.hidden;
+    const stride = crouch ? 0.011 : this.sprinting ? 0.035 : 0.023;
+    this.strideWeight = this.settings.headBob
+      ? THREE.MathUtils.damp(this.strideWeight, walking ? stride : 0, 12, dt)
+      : 0;
+    const bob = Math.cos(this.cycle * 2) * this.strideWeight;
+    const roll = Math.sin(this.cycle) * this.strideWeight * 0.18;
     const floor = terrainHeight(this.stage, this.x, this.z);
     const swell = this.stage.id === 'depths' ? Math.sin(this.time * 1.4) * 0.1 : 0;
-    this.camera.position.set(this.x, floor + 1.58 - 0.61 * this.crouchBlend + this.y + bob + swell, this.z);
+    const eye = THREE.MathUtils.lerp(eyeHeight.stand, eyeHeight.crouch, this.crouchBlend);
+    this.camera.position.set(this.x, floor + eye + this.y + bob + swell, this.z);
     if (this.hidden && this.lockerView) {
       const locker = this.lockerView;
       this.camera.position.copy(locker.eye);
       this.camera.rotation.set(clamp(this.pitch - locker.pitch, -.85, .85),
         locker.facing - (this.yaw - locker.yaw), 0, 'YXZ');
-    } else this.camera.rotation.set(this.pitch, -this.yaw, 0, 'YXZ');
+    } else this.camera.rotation.set(this.pitch, -this.yaw, roll, 'YXZ');
     this.camera.updateMatrixWorld(true);
     const scanner = this.isScanner();
     this.lamp.intensity = scanner ? 0 : this.state.flashlight && !this.hidden ? 12 : 0;
@@ -1062,6 +1084,8 @@ export class Game {
     this.heardTime = Math.max(0, this.heardTime - dt);
     if (this.keys.has('ArrowLeft')) this.yaw -= 1.9 * this.settings.sensitivity * dt;
     if (this.keys.has('ArrowRight')) this.yaw += 1.9 * this.settings.sensitivity * dt;
+    const tilt = Number(this.keys.has('PageUp')) - Number(this.keys.has('PageDown'));
+    this.pitch = clamp(this.pitch + tilt * 1.55 * this.settings.sensitivity * dt, -1.36, 1.36);
     const f =
       Number(this.keys.has('KeyW') || this.keys.has('ArrowUp')) -
       Number(this.keys.has('KeyS') || this.keys.has('ArrowDown'));
@@ -1079,15 +1103,15 @@ export class Game {
       !crouched &&
       !this.sprintLocked &&
       (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight'));
-    this.state.stamina = clamp(this.state.stamina + (sprint ? -11.5 : 7.3) * dt, 0, 100);
-    if (this.state.stamina <= 0.1) this.sprintLocked = true;
-    else if (this.state.stamina >= 20) this.sprintLocked = false;
     const beforeX = this.x,
       beforeZ = this.z;
     if (moving) {
       const norm = Math.hypot(f, s);
       const pace = crouched ? playerSpeed.crouch : sprint ? playerSpeed.sprint : playerSpeed.walk;
-      const speed = this.room?.isMonster ? pace * 1.12 : pace;
+      const targetPace = this.room?.isMonster ? pace * 1.12 : pace;
+      // Start promptly on a tap, then build up to a full run over several strides.
+      this.pace = Math.min(targetPace, Math.max(this.pace, playerSpeed.crouch) + (sprint ? 10 : 16) * dt);
+      const speed = this.pace;
       const dx = ((Math.sin(this.yaw) * f + Math.cos(this.yaw) * s) * speed * dt) / norm;
       const dz = ((-Math.cos(this.yaw) * f + Math.sin(this.yaw) * s) * speed * dt) / norm;
       if (this.canStand(this.x + dx, this.z)) this.x += dx;
@@ -1125,12 +1149,17 @@ export class Game {
       }
     }
     const distance = Math.hypot(this.x - beforeX, this.z - beforeZ);
-    this.moving=distance>.001; this.sprinting=sprint;
-    this.cycle += distance * (crouched ? 5.8 : sprint ? 3 : 5);
-    this.footDist += this.grounded ? distance : 0;
+    this.moving = distance > 0.001;
+    this.sprinting = sprint && this.moving;
+    if (!this.moving) this.pace = 0;
+    this.state.stamina = clamp(this.state.stamina + (this.sprinting ? -11.5 : 7.3) * dt, 0, 100);
+    if (this.state.stamina <= 0.1) this.sprintLocked = true;
+    else if (this.state.stamina >= 20) this.sprintLocked = false;
+    const strideLength = crouched ? 0.79 : this.sprinting ? 1.32 + this.pace * 0.12 : 1.17;
+    const previousStep = Math.floor(this.cycle / Math.PI);
+    if (this.grounded) this.cycle += Math.PI * distance / strideLength;
     const highCeiling = this.world?.tallRoom(this.x / TILE, this.z / TILE);
-    if (this.footDist > (sprint ? 2.8 : crouched ? 1 : 1.46)) {
-      this.footDist = 0;
+    if (Math.floor(this.cycle / Math.PI) > previousStep) {
       const duct = this.stage.id === 'lobby' && coverZone(this.x,this.z,crouched,this.doors.travel,this.y) === 'duct';
       const surface = duct ? 'metal' : this.world?.floorAt(this.x, this.z) ?? 'concrete';
       this.sound.step(sprint, crouched, surface, highCeiling);
@@ -1165,7 +1194,7 @@ export class Game {
       this.alarmTime = Math.max(0, this.alarmTime - dt);
       const mesh = this.world?.entity;
       if (mesh && ['village', 'lobby', 'field', 'funplus'].includes(this.stage.id)) mesh.visible = !offDuty;
-      this.tickHunter(this.encounter, mesh, this.entityCenterHeight, dt, distance > 0.001, sprint, crouched, offDuty);
+      this.tickHunter(this.encounter, mesh, this.entityCenterHeight, dt, this.moving, this.sprinting, crouched, offDuty);
       if (this.encounter.contact && this.stage.threat?.kind === 'camera') {
         if (!this.has('office-camera')) {
           this.enter(this.stage.id);
@@ -1181,7 +1210,7 @@ export class Game {
     }
     let otherDanger = 0;
     for (const { encounter, mesh, kind, height } of this.room ? [] : this.additionalHunters) {
-      this.tickHunter(encounter, mesh, height, dt, distance > 0.001, sprint, crouched, false);
+      this.tickHunter(encounter, mesh, height, dt, this.moving, this.sprinting, crouched, false);
       otherDanger = Math.max(otherDanger, encounter.danger);
       if (encounter.contact) {
         this.caught(kind, mesh);
@@ -1309,7 +1338,7 @@ export class Game {
       const range = Math.hypot(dx, dz);
       const cover = this.naturalCover();
       const near = !(veil && cover && cover!=='cubicle') && !this.hidden && this.grace <= 0 && range < (veil ? 12 : 8) &&
-        clearSight(this.stage, this.x / TILE, this.z / TILE, site.x, site.z, this.y+(crouched?.97:1.58), mesh.position.y-terrainHeight(this.stage,mesh.position.x,mesh.position.z),this.doors.travel);
+        clearSight(this.stage, this.x / TILE, this.z / TILE, site.x, site.z, this.y + (crouched ? eyeHeight.crouch : eyeHeight.stand), mesh.position.y-terrainHeight(this.stage,mesh.position.x,mesh.position.z),this.doors.travel);
       this.vector.copy(mesh.position);
       this.vector.y += veil ? .13 : -.9;
       this.vector.sub(this.camera.position).normalize();
@@ -1450,7 +1479,7 @@ export class Game {
       d = Math.hypot(dx, dz);
     const facing = (Math.sin(this.yaw) * dx - Math.cos(this.yaw) * dz) / Math.max(d, 0.01);
     const visible =
-      d < 2.35 && facing > 0.42 && clearSight(this.stage, this.x / TILE, this.z / TILE, e.x, e.z, this.y+(this.crouched()?.97:1.58),1.58,this.doors.travel);
+      d < 2.35 && facing > 0.42 && clearSight(this.stage, this.x / TILE, this.z / TILE, e.x, e.z, this.y + (this.crouched() ? eyeHeight.crouch : eyeHeight.stand),1.58,this.doors.travel);
     if (
       visible &&
       !this.enemyWasVisible &&
