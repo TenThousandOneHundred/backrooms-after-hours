@@ -1,3 +1,5 @@
+import { isLevelZero } from './level-zero-rooms';
+import { carpetContact, fluorescentTone, type CarpetGait } from './office-audio';
 import { roomAcoustics } from './room-acoustics';
 import type { Stage } from './campaign-format';
 import type { Finish } from './world-materials';
@@ -11,6 +13,9 @@ export class Soundscape {
   private master?: GainNode;
   private bed?: GainNode;
   private machine?: GainNode;
+  private machineFilter?: BiquadFilterNode;
+  private carpetVariant = 0;
+  private office = false;
   private machinePan?: StereoPannerNode;
   private echo?: DelayNode;
   private echoLevel?: GainNode;
@@ -121,35 +126,38 @@ export class Soundscape {
   setRoom(stage: Stage, spills: {x:number;z:number}[]) {
     this.locate = roomAcoustics(stage, spills);
     this.listenIn = 0;
-    this.dripIn = 1.6;
-    this.groanIn = 5.2;
+    this.dripIn = 4 + Math.random() * 6;
+    this.groanIn = 12 + Math.random() * 10;
   }
-  listener(x: number,z: number,yaw: number,dt: number) {
+  listener(x: number, z: number, yaw: number, dt: number) {
+    if (!this.locate || !this.context || this.paused) return;
     this.listenIn -= dt;
-    if (this.listenIn > 0 || !this.locate || !this.context || this.paused) return;
-    const interval=.1-this.listenIn;
-    this.listenIn=.1;
-    const {machine,drip,steel}=this.locate(x,z,yaw);
-    const now=this.context.currentTime;
-    this.machine?.gain.setTargetAtTime(.24+machine.gain*2.4,now,.12);
-    this.machinePan?.pan.setTargetAtTime(machine.pan*machine.gain,now,.1);
-    this.dripIn-=interval;
-    this.groanIn-=interval;
-    if(this.dripIn<=0 && drip.gain>.012){
-      this.sound(1760,710,.125,.14*drip.gain,drip.pan,'sine',0,true);
-      this.sound(650,350,.19,.075*drip.gain,drip.pan,'noise',.045,true);
-      this.dripIn=1.4+Math.random()*3.7;
+    this.dripIn -= dt;
+    this.groanIn -= dt;
+    if (this.listenIn > 0) return;
+    this.listenIn = .12;
+    const { machine, drip, steel } = this.locate(x, z, yaw);
+    const now = this.context.currentTime;
+    const level = this.office ? .09 + machine.gain * 1.4 : .24 + machine.gain * 2.4;
+    this.machine?.gain.setTargetAtTime(level, now, .16);
+    this.machinePan?.pan.setTargetAtTime(machine.pan * Math.min(1, machine.gain * 1.35), now, .15);
+    this.machineFilter?.frequency.setTargetAtTime(290 + 3500 * machine.clarity, now, .18);
+    if (this.dripIn <= 0 && drip.gain > .012) {
+      const pitch = 690 + 1070 * drip.clarity;
+      this.sound(pitch, pitch * .45, .125, .14 * drip.gain, drip.pan, 'sine', 0, true);
+      this.sound(650, 350, .19, .075 * drip.gain, drip.pan, 'noise', .045, true);
+      this.dripIn = this.office ? 9 + Math.random() * 14 : 1.4 + Math.random() * 3.7;
     }
-    if(this.groanIn<=0 && steel.gain>.012){
-      this.sound(93,61,2.4,.15*steel.gain,steel.pan,'triangle',0,true);
-      this.sound(313,188,1.6,.13*steel.gain,steel.pan,'noise',.34,true);
-      this.sound(590,370,.8,.04*steel.gain,steel.pan,'sine',1.07,true);
-      this.groanIn=11+Math.random()*14;
+    if (this.groanIn <= 0 && steel.gain > .012) {
+      this.sound(93, 61, 2.4, .15 * steel.gain, steel.pan, 'triangle', 0, true);
+      this.sound(175 + 138 * steel.clarity, 126, 1.6, .13 * steel.gain, steel.pan, 'noise', .34, true);
+      this.groanIn = 15 + Math.random() * 18;
     }
   }
   ambience(theme: string, stageId?: string) {
     this.theme = theme;
     this.stageId = stageId;
+    this.office = !!stageId && isLevelZero(stageId);
     this.stageLoop?.dispose();
     this.stageLoop = undefined;
     this.recordingActive = false;
@@ -166,11 +174,16 @@ export class Soundscape {
     this.bg = [];
     this.bed?.disconnect();
     this.machine?.disconnect();
+    this.machineFilter?.disconnect();
     this.machinePan?.disconnect();
     this.machine = ac.createGain();
     this.machine.gain.value=.24;
     this.machinePan=ac.createStereoPanner();
-    this.machine.connect(this.machinePan).connect(this.master);
+    this.machineFilter = ac.createBiquadFilter();
+    this.machineFilter.type = 'lowpass';
+    this.machineFilter.frequency.value = 1300;
+    this.machineFilter.Q.value = .58;
+    this.machine.connect(this.machineFilter).connect(this.machinePan).connect(this.master);
     if (!this.echo) {
       this.echo=ac.createDelay(.4);
       this.echoLevel=ac.createGain();
@@ -184,6 +197,11 @@ export class Soundscape {
     }
     this.bed = ac.createGain();
     this.bed.connect(this.master);
+    if (this.office) {
+      this.bg = fluorescentTone(ac, this.bed, this.machine, this.noise('white'));
+      this.nextDetail = 0;
+      return;
+    }
     const outside = /suburb|outside|town|field|grass|farm|village|forest|overgrowth|sky/.test(theme);
     const wet = /water|depth|ocean|sea|pool|cave|sewer/.test(theme);
     const industrial = /electric|pipe|power|bunker|service|industrial|station/.test(theme);
@@ -236,6 +254,32 @@ export class Soundscape {
     this.sound(640, 210, .10, .02 + strength * .08, pan, 'noise');
   }
 
+  private carpetStep(gait: CarpetGait, pan: number) {
+    const ac = this.context;
+    if (!ac || !this.master || this.volume === 0 || ac.state !== 'running') return;
+    // Do not play the exact same contact twice in a row.
+    this.carpetVariant = (this.carpetVariant + 1 + Math.floor(Math.random() * 3)) % 4;
+    const key = gait + this.carpetVariant;
+    let buffer = this.buffers.get(key);
+    if (!buffer) {
+      buffer = carpetContact(ac, gait, this.carpetVariant);
+      this.buffers.set(key, buffer);
+    }
+    const source = ac.createBufferSource(), level = ac.createGain(), spatial = ac.createStereoPanner();
+    source.buffer = buffer;
+    source.playbackRate.value = .96 + Math.random() * .08;
+    level.gain.value = gait === 'crouch' ? .24 : gait === 'run' ? .81 : .56;
+    spatial.pan.value = pan;
+    source.connect(level).connect(spatial).connect(this.master);
+    if (this.echo) spatial.connect(this.echo);
+    source.onended = () => {
+      source.disconnect();
+      level.disconnect();
+      spatial.disconnect();
+    };
+    source.start();
+  }
+
   step(fast: boolean, crouch: boolean, surface: Finish, highCeiling = false) {
     this.stepSide *= -1;
     const level = crouch ? .052 : fast ? .18 : .12;
@@ -248,6 +292,10 @@ export class Soundscape {
       this.echo.delayTime.setTargetAtTime(highCeiling ? .21 : .092,now,.09);
       this.echoLevel.gain.setTargetAtTime(soft ? .07 : highCeiling ? .35 : .23,now,.08);
     }
+    if (surface === 'carpet') {
+      this.carpetStep(crouch ? 'crouch' : fast ? 'run' : 'walk', pan * .65);
+      return;
+    }
     this.sound(wet?250:wood?155:metal?196:112,wet?85:wood?79:52,wet?.18:.13,level,pan,'sine',0,true);
     const impact=wet?2400:metal?3100:wood?980:soft?570:tile?2500:1610;
     this.sound(impact,impact*.36,wet?.21:soft?.17:.088,level*(soft?.43:.83),pan,'noise',.018,true);
@@ -255,6 +303,20 @@ export class Soundscape {
     if(wet) this.sound(1850,740,.115,level*.38,-pan,'noise',.087,true);
   }
   tick(dt: number, danger: number, pan: number, farmerActive = false, highCeiling = false) {
+    // In the offices, leave the hum exposed. Low nonzero danger comes from a
+    // nearby hunter; residents have their own warnings beginning at .28.
+    // The existing encounter mixer supplies the close-range heartbeat.
+    if (this.office) {
+      this.nextDetail = Math.max(0, this.nextDetail - dt);
+      if (this.nextDetail === 0 && danger > .035 && danger < .28) {
+        const weight = .048 + danger * .24;
+        this.sound(113, 61, .23, weight, pan, 'triangle', 0, true);
+        this.sound(260 + danger * 640, 145, .38, weight * .71, pan, 'noise', .13, true);
+        this.sound(96, 54, .18, weight * .78, pan, 'sine', .55, true);
+        this.nextDetail = 6 + Math.random() * 8;
+      }
+      return;
+    }
     if (highCeiling && danger < .28) {
       this.nextRoomSound -= dt;
       if (this.nextRoomSound <= 0) {
@@ -343,8 +405,9 @@ export class Soundscape {
   }
   ballastBuzz(pan: number, volume: number) {
     if (this.paused) return;
-    this.sound(119, 114, .29, .16*volume, pan, 'sawtooth');
-    this.sound(1440, 510, .11, .14*volume, pan, 'noise');
+    this.sound(238, 215, .16, .081 * volume, pan, 'triangle');
+    this.sound(1670, 710, .085, .12 * volume, pan, 'noise');
+    this.sound(1190, 560, .065, .055 * volume, pan, 'noise', .09);
   }
   telephone(pan: number, strength: number) {
     for (const delay of [0, 0.24]) {
@@ -390,7 +453,9 @@ export class Soundscape {
       s.disconnect();
     }
     this.machine?.disconnect();
+    this.machineFilter?.disconnect();
     this.machinePan?.disconnect();
+    this.bed?.disconnect();
     this.echo?.disconnect();
     this.echoFilter?.disconnect();
     this.echoLevel?.disconnect();
