@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Encounter, TILE } from '../src/game-entity.ts';
+import { stages } from '../src/campaign.ts';
 import { Expedition } from '../src/multiplayer/expedition.ts';
 import { freshProgress } from '../src/game-state.ts';
 
@@ -49,4 +50,22 @@ test('host chooses a running explorer over a nearer silent explorer outside the 
   const hunter = room.snapshot().monsters[0];
   assert.equal(hunter.target, 2);
   assert.ok(hunter.x < before.x);
+});
+
+test('the dark garage Smiler loses a runner who steps into a marked pool of light', () => {
+  const stage = stages.blackgarage;
+  const lamp = stage.objects.find(o => o.model === 'light');
+  const e = new Encounter(stage, TILE);
+  e.x = lamp.x;
+  e.z = lamp.z;
+  e.angle = Math.PI / 2;
+  const runner = { ...still, moving: true, sprint: true, voice: 1 };
+  assert.equal(e.perceive(lamp.x + 1.1, lamp.z, runner).seen, true);
+  const sheltered = e.perceive(lamp.x + 0.3, lamp.z, runner);
+  assert.ok(sheltered.hidden && !sheltered.seen && !sheltered.heardSteps && !sheltered.heardVoice);
+  for (let i = 0; i < 15; i++) {
+    e.tick(0.05, lamp.x + 0.3, lamp.z, false, false, true, true, false, false, true, 0, undefined, 1);
+    assert.equal(e.contact, false);
+    assert.equal(e.danger, 0);
+  }
 });

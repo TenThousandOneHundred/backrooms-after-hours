@@ -53,7 +53,7 @@ export function makeBacteria() {
     else if (state === 'Strike' || (state === 'Recover' && current.time < current.getClip().duration - 0.001))
       nextState = 'Recover';
     else if (pace < 0.11) nextState = 'Listen';
-    else if (pace > (state === 'Chase' ? 1.9 : 2.3)) nextState = 'Chase';
+    else if (pace > (state === 'Chase' ? 5 : 6)) nextState = 'Chase';
     else nextState = 'Stalk';
 
     if (nextState !== state) {

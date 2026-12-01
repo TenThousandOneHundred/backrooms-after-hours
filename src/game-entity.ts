@@ -92,6 +92,9 @@ function search(stage: Stage, x: number, z: number, target?: Cell): Cell[] {
     }
   }
   if (destination < 0) return [];
+  // Replanning halfway into the destination cell must finish the last step.
+  if (stage.id === 'lobby' && destination === 0 && (Math.abs(sx - x) > 0.001 || Math.abs(sz - z) > 0.001))
+    return [[sx, sz]];
   const path: Cell[] = [];
   while (destination > 0) {
     path.push(cells[destination]);
@@ -136,6 +139,8 @@ const profiles: Record<string, Profile> = {
 };
 export const playerSpeed = { walk: 4, sprint: 12, crouch: 1.75 } as const;
 export const bacteriaChargeSeconds = 0.85;
+const lobbySearchSpeed = 3.4;
+export const lobbyBacteriaTiming = { warningAt: 171, revealAt: 180 } as const;
 
 type PlayerCues = {
   moving: boolean;
@@ -156,6 +161,9 @@ export class Encounter {
   heardVoice = false;
   heldByGaze = false;
   private stalkClock = 10;
+  private readonly lobbyBacteria: boolean;
+  private readonly shelterLights: Stage['objects'];
+  private chaseCarry = 0;
   private pursuitSeconds = 0;
   private recovery = 0;
   get winding() { return this.pursuitSeconds >= 1.1 && this.pursuitSeconds < 1.8; }
@@ -183,6 +191,13 @@ export class Encounter {
     this.tiles = search(stage, this.x, this.z);
     this.kind = threat.kind.toLowerCase().replace(/[^a-z]/g, '');
     this.profile = { ...(profiles[this.kind] ?? profiles.bacteria) };
+    this.shelterLights = this.kind === 'smiler' && stage.id === 'blackgarage'
+      ? stage.objects.filter(o => o.kind === 'hide' && o.model === 'light') : [];
+    this.lobbyBacteria = stage.id === 'lobby' && this.kind === 'bacteria';
+    if (this.lobbyBacteria) {
+      this.profile.sight = 5.4;
+      this.profile.speed = playerSpeed.sprint;
+    }
     if (['run', 'hotelchase', 'pipes', 'pipesreturn'].includes(stage.id)) {
       this.profile.chase = true;
       this.profile.speed = 13.15;
@@ -190,11 +205,46 @@ export class Encounter {
     if (this.kind === 'smiler' && stage.id === 'slides') this.profile.gaze = 'retreat';
     if (threat.speed) this.profile.speed = threat.speed;
   }
+  // Solo or the authoritative host calls this once on reveal. Explorer poses
+  // use world metres, as do the solo camera and the co-op pose packets.
+  placeLobbyArrival(explorers: readonly { x: number; z: number }[], doors: readonly number[] = []) {
+    if (!this.lobbyBacteria || !explorers.length) return false;
+    const players = explorers.map(p => ({ x: p.x / this.tileSize, z: p.z / this.tileSize }));
+    const nearby: Cell[] = [], distant: Cell[] = [];
+    for (const cell of this.tiles) {
+      const [x, z] = cell;
+      let nearestSquared = Infinity;
+      for (const p of players) nearestSquared = Math.min(nearestSquared, (p.x - x) ** 2 + (p.z - z) ** 2);
+      if (nearestSquared < 25) continue;
+      const pool = nearestSquared <= 100 ? nearby : distant;
+      pool.push(cell);
+    }
+    for (const pool of [nearby, distant]) {
+      // Sample without replacement so the first valid room is uniformly chosen.
+      for (let n = pool.length; n > 0; n--) {
+        const i = Math.floor(Math.random() * n), [x, z] = pool[i];
+        pool[i] = pool[n - 1];
+        if (players.some(p =>
+          clearSight(this.stage, p.x, p.z, x, z, 1.58, 2.55, doors) ||
+          clearSight(this.stage, p.x, p.z, x, z, 1.58, 0.8, doors))) continue;
+        this.x = x;
+        this.z = z;
+        this.angle = Math.random() * Math.PI * 2;
+        this.memory = 0;
+        this.chaseCarry = 0;
+        this.lastSeen = [x, z];
+        this.path = [];
+        this.repath = 0;
+        return true;
+      }
+    }
+    return false;
+  }
   checkpoint() {
     const {x,z,angle,danger,contact,contactPose,heardVoice,heldByGaze,stalkClock,pursuitSeconds,
-      recovery,memory,pause,attack,reach,lastSeen} = this;
+      recovery,memory,pause,attack,reach,lastSeen,chaseCarry} = this;
     return {x,z,angle,danger,contact,contactPose,heardVoice,heldByGaze,stalkClock,pursuitSeconds,
-      recovery,memory,pause,attack,reach,lastSeen};
+      recovery,memory,pause,attack,reach,lastSeen,chaseCarry};
   }
   restore(checkpoint: ReturnType<Encounter['checkpoint']>) {
     Object.assign(this, checkpoint);
@@ -202,6 +252,10 @@ export class Encounter {
     this.repath = 0;
   }
   releaseContact() {
+    if (this.lobbyBacteria) {
+      this.chaseCarry = 0;
+      this.pursuitSeconds = 0;
+    }
     this.attack = 0;
     this.contact = false;
     this.contactPose = 0;
@@ -218,7 +272,8 @@ export class Encounter {
     const dx = px - this.x, dz = pz - this.z;
     const distance = Math.hypot(dx, dz);
     const zone = this.stage.id === 'lobby' && coverZone(px*TILE, pz*TILE, cues.crouch, doors, jump);
-    const sheltered = (this.kind === 'neighborhoodwatch' && tileAt(this.stage, px, pz) === '=') ||
+    const inLight = this.shelterLights.some(lamp => (lamp.x - px) ** 2 + (lamp.z - pz) ** 2 <= 0.8 ** 2);
+    const sheltered = inLight || (this.kind === 'neighborhoodwatch' && tileAt(this.stage, px, pz) === '=') ||
       (this.kind === 'partyhost' && Math.hypot(px - this.home.x, pz - this.home.z) > 4.7);
     const hidden = cues.hidden || (!!zone && zone !== 'cubicle') || sheltered;
     const p = this.profile;
@@ -285,7 +340,14 @@ export class Encounter {
     const p = this.profile;
     const detectsPlayer = cues.seen || cues.heardSteps;
     const sense = grace <= 0 && !hidden && (detectsPlayer || p.chase === true);
-    const exposed = this.kind === 'bacteria' && !distraction && grace <= 0 && cues.seen;
+    const sighted = !distraction && grace <= 0 && cues.seen;
+    // A charge belongs at the end of a chase, when the wind-up is visible.
+    const exposed = this.kind === 'bacteria' && sighted &&
+      (!this.lobbyBacteria || distance < 2.6 || this.winding || this.lunging);
+    if (this.lobbyBacteria) {
+      this.chaseCarry = sighted ? 1.15 : Math.max(0, this.chaseCarry - dt);
+      if (distraction || grace > 0) this.chaseCarry = 0;
+    }
     this.recovery = Math.max(0, this.recovery - dt);
     if (this.lunging && !exposed) this.recovery = 3;
     this.pursuitSeconds = exposed && this.recovery === 0 ? this.pursuitSeconds + dt : 0;
@@ -293,20 +355,34 @@ export class Encounter {
       this.pursuitSeconds = 0;
       this.recovery = 3;
     }
+    const wasSearching = this.memory > 0;
     if (sense || this.heardVoice) {
       if (this.memory === 0) this.repath = 0;
-      this.memory = p.memory;
+      this.memory = this.lobbyBacteria && !sighted
+        ? Math.max(p.memory, Math.min(12, distance * this.tileSize / lobbySearchSpeed + 1.5))
+        : p.memory;
       const nextX = Math.round(px), nextZ = Math.round(pz);
       if (!this.path.length && (this.lastSeen[0] !== nextX || this.lastSeen[1] !== nextZ)) this.repath = 0;
       this.lastSeen = [nextX, nextZ];
     } else this.memory = Math.max(0, this.memory - dt);
-    if (hidden && !this.heardVoice) this.memory = 0;
+    // Entering a locker silences the explorer. The lobby hunter still checks
+    // the last place it saw them, even after the host selects another explorer.
+    if (!this.lobbyBacteria && hidden && !this.heardVoice) this.memory = 0;
     if (distraction) {
       this.memory = 2;
       this.lastSeen = [distraction.x, distraction.z];
     }
-    this.danger =
-      hidden || grace > 0 ? 0 : Math.max(0, Math.min(1, (1 - distance / 8) * (this.memory > 0 ? 1 : 0.38)));
+    if (this.lobbyBacteria && wasSearching && this.memory === 0) {
+      this.path = [];
+      this.pause = 1.6;
+      this.stalkClock = Math.max(this.stalkClock, this.pause);
+    }
+    let alert = this.memory > 0 ? 1 : 0.38;
+    if (this.lobbyBacteria && this.chaseCarry === 0) {
+      // A sound across a wall can draw a search without triggering chase music.
+      alert = this.memory > 0 ? 0.35 : line ? 0.18 : 0;
+    }
+    this.danger = hidden || grace > 0 ? 0 : Math.max(0, 1 - distance / 8) * alert;
     if (sweepingCamera) {
       this.attack = sense ? this.attack + dt : 0;
       this.contact = this.attack > 1.25;
@@ -355,11 +431,13 @@ export class Encounter {
         this.pause = 2 + Math.random() * 2.2;
       }
     }
-    const tracking = !distraction && !hidden && (sense || this.heardVoice) && !retreat && line;
+    const tracking = !distraction && !hidden && !retreat && line &&
+      (this.lobbyBacteria ? sighted : sense || this.heardVoice);
     const patrolSpeed = Math.min(2.4, p.speed * 0.32);
     // A lost target or a ringing phone draws a searching gait. Confirmed prey triggers the chase.
-    const hunting = (sense && detectsPlayer) || this.heardVoice;
-    let speed = this.memory > 0 ? Math.min(4.2, p.speed) : patrolSpeed;
+    const hunting = this.lobbyBacteria ? this.chaseCarry > 0 : (sense && detectsPlayer) || this.heardVoice;
+    const searchSpeed = this.lobbyBacteria ? lobbySearchSpeed : 4.2;
+    let speed = this.memory > 0 ? Math.min(searchSpeed, p.speed) : patrolSpeed;
     if (hunting) speed = p.speed;
     if (this.winding) speed = Math.min(0.8, p.speed);
     if (this.lunging) speed = Math.max(13.8, p.speed);
@@ -385,7 +463,9 @@ export class Encounter {
       if (len > 0.00001) this.angle = Math.atan2(tx, tz);
       if (this.stage.id==='lobby' && len>.00001) {
         const fraction=Math.min(1,remaining/len);
-        if (!coverFits((this.x+tx*fraction)*TILE,(this.z+tz*fraction)*TILE,false,0,doors)) break;
+        const nextX = this.x + tx * fraction, nextZ = this.z + tz * fraction;
+        if (crossesPartition('lobby', this.x, this.z, nextX, nextZ, 0.27 / TILE) ||
+          !coverFits(nextX * TILE, nextZ * TILE, false, 0, doors)) break;
       }
       if (len > remaining) {
         this.x += tx * remaining / len;
@@ -398,7 +478,12 @@ export class Encounter {
       if (direct) break;
       if (!centering) this.path.shift();
     }
-    const canStrike = !distraction && !hidden && !retreat && this.memory > 0 && line;
+    if (this.lobbyBacteria && !sighted && this.memory > 0 && !this.path.length) {
+      // Listen at the last cue and sweep the room entrance before moving on.
+      this.angle += dt * 0.9;
+    }
+    const canStrike = !distraction && !hidden && !retreat && this.memory > 0 && line &&
+      (!this.lobbyBacteria || sighted);
     const reach = this.lunging ? 0.52 : 0.4;
     const hold = this.lunging ? 0.12 : 0.38;
     if (canStrike && distance < reach && (this.stage.id!=='lobby' ||
