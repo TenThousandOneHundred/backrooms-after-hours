@@ -58,7 +58,7 @@ export async function runRoute({ lobbyOnly = false, earlyRoute = '' } = {}) {
       callbacks.scare = (event) => {
         if (event.lethal) results.lethalAttacks++;
         else results.nearMisses++;
-        if (event.frame?.startsWith('data:image/jpeg;base64,') && event.frame.length > 2000)
+        if (event.caught || event.frame?.startsWith('data:image/jpeg;base64,') && event.frame.length > 2000)
           results.capturedAttacks++;
         scare?.(event);
       };
@@ -383,11 +383,13 @@ export async function runRoute({ lobbyOnly = false, earlyRoute = '' } = {}) {
       );
       go(rail);
       advance(0.11);
-      if (game.lobbyWarning < 0) throw Error('Pickup did not awaken hunter');
+      if (game.time < 171 && (game.lobbyWarned || game.world.entity.visible)) throw Error('Pickup woke the hunter early');
       const shelter = nearest(lobby.objects.filter((o) => o.kind === 'hide'));
       go(shelter);
       if (!game.hidden) throw Error('Locker did not conceal player');
-      for (let i = 0; i < 140; i++) advance(0.12);
+      while (game.time < 171) advance(0.12);
+      if (!game.lobbyWarned || game.world.entity.visible) throw Error('Missing hidden warning period');
+      while (game.time < 181) advance(0.12);
       if (game.mode !== 'playing' || !game.world.entity.visible || game.encounter.danger > 0)
         throw Error('Concealment failed during an active hunt');
       press('KeyE');
@@ -428,12 +430,12 @@ export async function runRoute({ lobbyOnly = false, earlyRoute = '' } = {}) {
         for (let n = 0; n < 75 && game.mode === 'playing'; n++) advance(0.12);
       }
       if (game.mode !== 'death') throw Error('The lobby hunter did not catch the player');
-      const impact = document.querySelector('#capture-impact.striking[data-lethal="true"]');
+      const impact = document.querySelector('#capture-impact.caught-film[data-kind="bacteria"]');
       if (!impact || document.querySelector('#dialog-title')?.textContent !== 'You died')
         throw Error('Attack did not produce a lethal jumpscare and death UI');
       const background = getComputedStyle(impact.querySelector('.attack-image')).backgroundImage;
       const src = background.match(/url\(["']?([^"')]+)/)?.[1];
-      if (!src?.startsWith('data:image/jpeg;base64,')) throw Error('Missing rendered Bacteria attack');
+      if (!src || !new URL(src, location.href).pathname.endsWith('/catches/bacteria.webp')) throw Error('Missing Bacteria catch poster');
       const plate = new Image();
       plate.src = src;
       await plate.decode();
@@ -453,7 +455,7 @@ export async function runRoute({ lobbyOnly = false, earlyRoute = '' } = {}) {
         hunter: 'bacteria',
         closeDodge,
         deathTitle: 'You died',
-        plate: 'rendered Bacteria',
+        plate: 'Bacteria catch poster',
         platePixels: [plate.naturalWidth, plate.naturalHeight],
         savedPickup: rail.gives[0],
         peakDread: results.peakDread,

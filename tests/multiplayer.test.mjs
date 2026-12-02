@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { Expedition, capacity } from '../src/multiplayer/expedition.ts';
 import { stages, ENDINGS } from '../src/campaign.ts';
-import { TILE } from '../src/game-entity.ts';
+import { clearSight, lobbyBacteriaTiming, TILE } from '../src/game-entity.ts';
 import { stages as itinerary, endByStage } from './campaign-itinerary.mjs';
 
 function room(difficulty = 'medium') {
@@ -122,6 +122,72 @@ test('range and state validation, team capture, retry and save restoration', () 
   restored.add();
   restored.start(structuredClone(r.journal));
   assert.deepEqual(restored.journal.flags, ['rail1']);
+});
+
+test('the host warns at 171 seconds and places the Bacteria out of sight of every living explorer at 180', () => {
+  const r = room();
+  const stage = stages.lobby;
+  const phone = stage.objects.find(o => o.model === 'telephone');
+  const thirdRail = stage.objects.find(o => o.gives?.includes('rail3'));
+  const startingHunter = r.checkpoint().hunters[0];
+  assert.equal(r.snapshot().monsters[0].visible, false);
+  use(r, 2, thirdRail);
+  use(r, 3, phone);
+  assert.ok(r.journal.flags.includes('rail3') && r.journal.flags.includes('exchange-call'));
+  r.command(2, r.epoch, { type: 'pose', pose: { ...r.players.get(2), voice: 1, sprint: true } });
+  r.step(lobbyBacteriaTiming.warningAt - 0.5);
+  assert.equal(r.checkpoint().warning, -1);
+  assert.deepEqual(r.checkpoint().hunters[0], startingHunter);
+  r.step(0.5);
+  assert.equal(r.checkpoint().warning, 171);
+  r.step(8.5);
+  assert.equal(r.snapshot().monsters[0].visible, false);
+  r.step(0.5);
+  const frame = r.snapshot();
+  const hunter = frame.monsters[0];
+  assert.equal(frame.time, 180);
+  assert.equal(hunter.visible, true);
+  for (const p of frame.players) {
+    assert.ok(Math.hypot(hunter.x - p.x, hunter.z - p.z) >= 5 * TILE);
+    for (const height of [0.8, 2.55])
+      assert.equal(clearSight(stage, p.x / TILE, p.z / TILE, hunter.x / TILE, hunter.z / TILE,
+        1.58, height, frame.closets.travel), false);
+  }
+  const resumed = Expedition.takeOver(r.checkpoint(), 2);
+  assert.deepEqual(resumed.snapshot().monsters[0], hunter);
+});
+
+test('co-op resumes the lobby countdown from a campaign checkpoint and accepts pre-countdown saves', () => {
+  const original = room();
+  original.step(165);
+  const checkpoint = structuredClone(original.journal);
+  const restored = new Expedition();
+  restored.add();
+  restored.start(checkpoint);
+  assert.equal(restored.time, 165);
+  restored.step(6);
+  assert.equal(restored.checkpoint().warning, 171);
+  restored.step(9);
+  assert.equal(restored.snapshot().monsters[0].visible, true);
+
+  delete checkpoint.lobbyElapsed;
+  const legacy = new Expedition();
+  legacy.add();
+  legacy.start(checkpoint);
+  assert.equal(legacy.time, 0);
+  assert.equal(legacy.snapshot().monsters[0].visible, false);
+});
+
+test('after reveal, only the telephone directs the hunter to its receiver', () => {
+  const r = room();
+  r.step(lobbyBacteriaTiming.revealAt);
+  const arrival = r.checkpoint().hunters[0];
+  const phone = stages.lobby.objects.find(o => o.model === 'telephone');
+  use(r, 1, stages.lobby.objects.find(o => o.gives?.includes('rail3')));
+  assert.deepEqual(r.checkpoint().hunters[0], arrival);
+  use(r, 2, phone);
+  assert.deepEqual(r.checkpoint().hunters[0].lastSeen, [phone.x, phone.z]);
+  assert.ok(r.checkpoint().hunters[0].memory > 0);
 });
 
 test('remote explorer ships with a skinned suit and four independently playable animations', () => {

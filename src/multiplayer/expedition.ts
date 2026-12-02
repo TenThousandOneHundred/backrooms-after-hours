@@ -4,7 +4,7 @@ import type { Hunt, HuntResult } from './hunt.ts';
 import { livesPerLevel, readLives, type Difficulty } from '../difficulty.ts';
 import { START, stages } from '../campaign.ts';
 import { recordObjective } from '../campaign-progress.ts';
-import { canStandAt, clearSight, Encounter, TILE, tileAt } from '../game-entity.ts';
+import { canStandAt, clearSight, Encounter, lobbyBacteriaTiming, TILE, tileAt } from '../game-entity.ts';
 import { ResidentBehavior, type ResidentSite } from '../resident-behavior.ts';
 import { freshProgress, type Progress } from '../game-state.ts';
 
@@ -300,8 +300,9 @@ export class Expedition {
       if (entry.holdUntil <= Date.now()) this.disconnected.delete(id);
     this.epoch++;
     this.revision++;
-    this.time = 0;
-    this.warning = -1;
+    this.time = resume && stage === 'lobby' ? Math.min(this.journal.lobbyElapsed ?? 0, lobbyBacteriaTiming.revealAt) : 0;
+    if (!resume || stage !== 'lobby') delete this.journal.lobbyElapsed;
+    this.warning = this.time >= lobbyBacteriaTiming.warningAt ? lobbyBacteriaTiming.warningAt : -1;
     this.alarm = 0;
     this.radioNoise.clear();
     this.fresh.clear();
@@ -318,7 +319,7 @@ export class Expedition {
         ai: new Encounter(s, TILE, site),
         target: 0,
         speed: 0,
-        visible: true,
+        visible: !(s.id === 'lobby' && site.kind === 'bacteria'),
       }),
     );
     for (const slot of this.players.keys()) this.spawnPlayer(slot);
@@ -476,10 +477,9 @@ export class Expedition {
       return;
     }
     if (obj.gives?.includes('archive-alarm')) this.alarm = this.time + 18;
-    if (obj.model === 'telephone' || obj.gives?.includes('rail3')) {
-      const phone = s.objects.find((o) => o.model === 'telephone');
-      if (phone) this.hunters[0]?.ai.investigate(phone.x, phone.z);
-    }
+    const hunter = this.hunters[0];
+    if (obj.model === 'telephone' && hunter?.visible)
+      hunter.ai.investigate(obj.x, obj.z);
   }
   soundRadio(slot: number, level: number) {
     if (this.players.get(slot)?.alive && this.phase === 'playing' && !this.journal.pending && level > 0) {
@@ -521,6 +521,15 @@ export class Expedition {
         p.moving = false;
       }
     if (this.hunt) { this.checkSurvivors(); return; }
+    if (s.id === 'lobby') {
+      const elapsed = Math.min(this.time, lobbyBacteriaTiming.revealAt);
+      const warning = this.warning < 0 && elapsed >= lobbyBacteriaTiming.warningAt;
+      if (warning) this.warning = lobbyBacteriaTiming.warningAt;
+      if (warning || Math.floor(elapsed / 15) > Math.floor((this.journal.lobbyElapsed ?? 0) / 15)) {
+        this.journal.lobbyElapsed = elapsed;
+        this.revision++;
+      }
+    }
     const grace = Math.max(0, (['run', 'hotelchase'].includes(s.id) ? 2.75 : 8) - this.time);
     const active = alive.filter(
       (p) => this.fresh.has(p.slot) && (this.immunity.get(p.slot) ?? 0) <= this.time,
@@ -550,7 +559,7 @@ export class Expedition {
         behavior.phase = behavior.exposure >= 0.25 ? 'warning' : 'idle';
       } else {
         const event = behavior.update(dt, nearby.length > 0, false, false);
-        if (event === 'toll') this.hunters[0]?.ai.investigate(site.x, site.z);
+        if (event === 'toll' && this.hunters[0]?.visible) this.hunters[0].ai.investigate(site.x, site.z);
         if (behavior.phase !== 'listening') r.exposure.clear();
         else
           for (const p of nearby) {
@@ -574,6 +583,11 @@ export class Expedition {
     }
     for (const [i, h] of this.hunters.entries()) {
       const e = h.ai;
+      if (s.id === 'lobby' && e.kind === 'bacteria' && !h.visible) {
+        if (this.time >= lobbyBacteriaTiming.revealAt)
+          h.visible = e.placeLobbyArrival(alive.filter(player => player.alive), this.doors.travel);
+        continue;
+      }
       let p: Explorer | undefined;
       let bestRank = -1, bestDistance = Infinity;
       for (const player of active) {
@@ -596,23 +610,14 @@ export class Expedition {
       h.target = p.slot;
       const px = p.x / TILE,
         pz = p.z / TILE;
-      if (
-        s.id === 'lobby' &&
-        this.warning < 0 &&
-        (this.time > 42 ||
-          flags.some((f) => /^rail\d/.test(f)) ||
-          (this.time > 8 && e.canHearVoice(this.audibleLevel(p), px, pz, p.hidden)))
-      )
-        this.warning = this.time;
       const asleep =
         i === 0 &&
-        ((s.id === 'lobby' && (this.warning < 0 || this.time - this.warning < 9)) ||
-          (s.id === 'village' && (this.time % 80 < 32 || this.time % 80 >= 69)) ||
+        ((s.id === 'village' && (this.time % 80 < 32 || this.time % 80 >= 69)) ||
           (s.id === 'field' && !flags.includes('wind-east')) ||
           (s.id === 'funplus' && flags.includes('fun-blue')) ||
           (e.kind === 'camera' && flags.includes('office-camera')) ||
           (s.id === 'outpost' && flags.includes('cured-agent')));
-      h.visible = !(asleep && ['lobby', 'village', 'field', 'funplus'].includes(s.id));
+      h.visible = !(asleep && ['village', 'field', 'funplus'].includes(s.id));
       const x = e.x,
         z = e.z;
       e.tick(
@@ -683,10 +688,14 @@ export class Expedition {
     game.disconnected = new Map(copy.disconnected.map(([id,entry]) => [id,{...entry, holdUntil:entry.holdUntil + clockOffset}]));
     game.respawns = new Map(copy.respawns);
     game.immunity = new Map(copy.immunity.map(([slot,until]) => [slot, until < 0 ? Infinity : until]));
-    game.warning = copy.warning;
+    game.warning = s.journal.stage === 'lobby'
+      ? (s.time >= lobbyBacteriaTiming.warningAt ? lobbyBacteriaTiming.warningAt : -1)
+      : copy.warning;
     game.alarm = copy.alarm;
     if (s.closets) { game.doors.open = s.closets.open; game.doors.travel = [...s.closets.travel]; }
     game.hunters.forEach((h,i) => {
+      // Older hosts could activate the lobby hunter during the opening search.
+      if (s.journal.stage === 'lobby' && h.ai.kind === 'bacteria' && s.time < lobbyBacteriaTiming.revealAt) return;
       h.ai.restore(copy.hunters[i]);
       const frame = s.monsters[i];
       if (frame) { h.target = frame.target; h.speed = frame.speed; h.visible = frame.visible; }

@@ -11,7 +11,7 @@ export { loadResidents } from './residents';
 export { loadBacteria } from './bacteria';
 import { ENDINGS, START, stages as campaignStages, type GameObject, type Stage } from './campaign';
 import { buildWorld, terrainHeight, TILE } from './world';
-import { Encounter, canStandAt, clearSight, playerSpeed as chasePace, tileAt } from './game-entity';
+import { Encounter, canStandAt, clearSight, lobbyBacteriaTiming, playerSpeed as chasePace, tileAt } from './game-entity';
 import { Soundscape } from './game-sound';
 import { Explorers } from './multiplayer/explorers';
 import type { Room } from './multiplayer/room';
@@ -174,7 +174,11 @@ export class Game {
   private dreadTimer = 0;
   private tension = 0;
   private nextBeat = 0;
-  private lobbyWarning = -1;
+  private lobbyWarned = false;
+  private lobbyRevealed = false;
+  private get timedLobby() {
+    return !this.mod && !this.room?.state?.hunt && this.stage.id === 'lobby' && this.encounter?.kind === 'bacteria';
+  }
   private nextRing = 0;
   private residentHint = '';
   private voice = 0;
@@ -360,11 +364,13 @@ export class Game {
     }));
     if (!this.room && this.state.stage !== id) this.state.lives = livesPerLevel[this.state.difficulty];
     this.state.stage = id;
-    this.time = 0;
+    this.time = restore && this.timedLobby ? Math.min(this.state.lobbyElapsed ?? 0, lobbyBacteriaTiming.revealAt) : 0;
     this.alarmTime = 0;
     this.grace = ['run', 'hotelchase'].includes(id) ? 2.75 : 8;
     this.enemyWasVisible = false;
-    this.lobbyWarning = -1;
+    this.lobbyWarned = this.time >= lobbyBacteriaTiming.warningAt;
+    this.lobbyRevealed = false;
+    if (this.timedLobby && this.world.entity) this.world.entity.visible = false;
     this.nextRing = 0;
     this.residentHint = '';
     this.heardTime = 0;
@@ -815,9 +821,9 @@ export class Game {
       if (notify) this.callbacks.message(this.stage.description);
       return;
     }
-    if (this.phone && (obj === this.phone || (obj.gives?.includes('rail3') && !this.has('exchange-call')))) {
+    if (obj === this.phone && this.lobbyRevealed) {
       this.haunt('flicker');
-      this.receiverScareAt = this.time + (obj === this.phone ? 3.5 : 1.3);
+      this.receiverScareAt = this.time + 3.5;
       this.encounter?.investigate(this.phone.x, this.phone.z);
     }
     if (obj.gives?.includes('archive-alarm')) {
@@ -945,6 +951,8 @@ export class Game {
     if (!this.stage || this.room) return;
     if (this.grounded && !pitFloor(this.stage, this.x, this.z) && !this.hidden && this.mode !== 'death')
       this.state.position = { x: this.x, z: this.z, yaw: this.yaw, pitch: this.pitch };
+    if (this.timedLobby) this.state.lobbyElapsed = Math.min(this.time, lobbyBacteriaTiming.revealAt);
+    else delete this.state.lobbyElapsed;
     const result = await storeProgress(this.state, this.mod?.slot);
     if (this.disposed) return;
     if (result !== 'saved' && !this.warnedStorage) {
@@ -1170,20 +1178,12 @@ export class Game {
     if(this.room && !this.room.state?.hunt && this.encounter)this.closeEncounter(!this.world?.entity?.visible);
     if (!this.room && this.encounter) {
       const day = this.stage.id === 'village' && (this.time % 80 < 32 || this.time % 80 >= 69);
-      if (this.stage.id === 'lobby' && this.lobbyWarning < 0) {
-        const heard = this.grace <= 0 && this.encounter.canHearVoice(this.voice, this.x / TILE, this.z / TILE, this.hidden);
-        if (heard || this.time > 42 || this.state.flags.some(f => /^rail\d/.test(f))) {
-          this.lobbyWarning = this.time;
-          this.haunt('steps');
-          this.nextHaunt = Math.max(this.nextHaunt, this.activeClock + 27);
-          if (heard) {
-            this.encounter.investigate(Math.round(this.x / TILE), Math.round(this.z / TILE));
-            this.heardTime = 0.65;
-          }
-        }
+      if (this.timedLobby) {
+        this.warnLobby(this.time);
+        if (!this.lobbyRevealed && this.time >= lobbyBacteriaTiming.revealAt)
+          this.lobbyRevealed = this.encounter.placeLobbyArrival([{ x: this.x, z: this.z }], this.doors.travel);
       }
-      const lurking =
-        this.stage.id === 'lobby' && (this.lobbyWarning < 0 || this.time - this.lobbyWarning < 9);
+      const lurking = this.timedLobby && !this.lobbyRevealed;
       const offDuty =
         lurking ||
         day ||
@@ -1194,7 +1194,7 @@ export class Game {
       this.alarmTime = Math.max(0, this.alarmTime - dt);
       const mesh = this.world?.entity;
       if (mesh && ['village', 'lobby', 'field', 'funplus'].includes(this.stage.id)) mesh.visible = !offDuty;
-      this.tickHunter(this.encounter, mesh, this.entityCenterHeight, dt, this.moving, this.sprinting, crouched, offDuty);
+      if (!lurking) this.tickHunter(this.encounter, mesh, this.entityCenterHeight, dt, this.moving, this.sprinting, crouched, offDuty);
       if (this.encounter.contact && this.stage.threat?.kind === 'camera') {
         if (!this.has('office-camera')) {
           this.enter(this.stage.id);
@@ -1249,7 +1249,7 @@ export class Game {
       this.callbacks.dread?.(this.tension);
     }
     if (this.activeClock >= this.nextHaunt) {
-      const events =
+      const events = this.timedLobby && !this.lobbyRevealed ? (['flicker'] as const) :
         this.stage.theme === 'pool' || this.stage.theme === 'ocean'
           ? (['breath', 'steps', 'silhouette'] as const)
           : (['flicker', 'steps', 'silhouette', 'breath'] as const);
@@ -1369,6 +1369,13 @@ export class Game {
     }
     return danger;
   }
+  private warnLobby(time: number) {
+    if (this.lobbyWarned || time < lobbyBacteriaTiming.warningAt) return;
+    this.lobbyWarned = true;
+    if (time >= lobbyBacteriaTiming.revealAt) return;
+    this.haunt('steps');
+    this.nextHaunt = Math.max(this.nextHaunt, this.activeClock + 27);
+  }
   private updateExchange() {
     const phone = this.phone!;
     if (this.receiverScareAt >= 0 && this.time >= this.receiverScareAt) {
@@ -1381,7 +1388,7 @@ export class Game {
     }
     if (this.hidden) {
       const hunter = this.encounter;
-      if (hunter && this.lobbyWarning >= 0 && this.time > this.lobbyWarning + 9 && this.time >= this.nextLockerScrape) {
+      if (hunter && this.lobbyRevealed && this.time >= this.nextLockerScrape) {
         const dx = hunter.x * TILE - this.x, dz = hunter.z * TILE - this.z;
         const distance = Math.hypot(dx, dz);
         if (distance < 9) {
@@ -1398,7 +1405,7 @@ export class Game {
     this.nextRing = this.time + (range < 9 ? 3.7 : 7.5);
     const pan = (dx * Math.cos(this.yaw) + dz * Math.sin(this.yaw)) / Math.max(1, range);
     this.sound.telephone(pan, Math.max(0.12, 1 - range / 40));
-    this.encounter?.investigate(phone.x, phone.z);
+    if (this.lobbyRevealed) this.encounter?.investigate(phone.x, phone.z);
   }
   private haunt(event: 'flicker' | 'steps' | 'breath' | 'silhouette') {
     this.world?.haunt(event, this.camera);
@@ -1608,7 +1615,8 @@ export class Game {
           this.placeCompleted(obj);
           this.sound.event(obj.kind === 'pickup' ? 'pickup' : 'use');
           this.callbacks.message(obj.description ?? obj.name);
-          if (obj === this.phone || obj.gives?.includes('rail3')) this.receiverScareAt = this.time + (obj === this.phone ? 3.5 : 1.3);
+          if (obj === this.phone && this.lobbyRevealed && Math.hypot(this.x - obj.x * TILE, this.z - obj.z * TILE) < TILE * 2)
+            this.receiverScareAt = this.time + 3.5;
           if (obj.gives?.includes('archive-alarm')) this.sound.alarm();
         }
         if (this.mode !== 'spectating') this.refreshHUD();
@@ -1677,6 +1685,14 @@ export class Game {
       else if (mesh && !carrier) mesh.position.copy(origin);
     }
     this.time = snap.time;
+    if (this.timedLobby) {
+      this.warnLobby(snap.time);
+      const monster = snap.monsters[0];
+      if (monster?.visible && !this.lobbyRevealed) {
+        this.lobbyRevealed = true;
+        this.world?.entity?.position.set(monster.x, terrainHeight(this.stage, monster.x, monster.z), monster.z);
+      }
+    }
     if (this.encounter && snap.monsters[0])
       this.showHunter(this.encounter, this.world?.entity, snap.monsters[0], dt);
     this.additionalHunters.forEach((h, i) => {
