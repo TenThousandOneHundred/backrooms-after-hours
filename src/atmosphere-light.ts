@@ -14,7 +14,7 @@ const masks: Record<LightPattern, string> = {
   embers: 'smoothstep(.29,.84,sin(p.x*2.+sin(phase+p.y))*cos(p.y*2.7-phase))',
 };
 
-export function stageProjection(profile: LevelAtmosphere) {
+export function stageProjection(profile: LevelAtmosphere, poolDaylight = false) {
   const angle = (profile.bearing * Math.PI) / 180;
   const uniforms = {
     uStageAngle: { value: new Vector2(Math.cos(angle), Math.sin(angle)).divideScalar(profile.spacing) },
@@ -44,7 +44,9 @@ export function stageProjection(profile: LevelAtmosphere) {
           float height=vStageHeight, phase=uStagePhase;
           vec2 cell=abs(fract(p+.5)-.5);
           float projected=${masks[profile.pattern]};
-          outgoingLight *= .78+.22*projected;
+          ${poolDaylight ? `// Reflected ripples reach only the surfaces close to the water.
+          projected *= (1.-smoothstep(.15,2.1,height))*.27;
+          outgoingLight *= .98+.02*projected;` : 'outgoingLight *= .78+.22*projected;'}
           outgoingLight += diffuseColor.rgb*uStageLamp*projected*.33*(1.-uCircuit*affected*.92);
           }
           #include <opaque_fragment>`,

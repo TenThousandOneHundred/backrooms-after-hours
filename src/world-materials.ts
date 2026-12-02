@@ -464,13 +464,14 @@ export function styleFor(theme: string, id: string): Style {
     'lobby',
     'paper',
     'carpet',
-    isLevelZero(id) ? '#d2d18a' : '#c6b372',
-    isLevelZero(id) ? '#a18d64' : '#9f884f',
-    isLevelZero(id) ? '#cec7a1' : '#c4bc98',
+    isLevelZero(id) ? '#dbc683' : '#c6b372',
+    isLevelZero(id) ? '#cab67a' : '#9f884f',
+    isLevelZero(id) ? '#ac8b49' : '#c4bc98',
     isLevelZero(id) ? '#aa9c68' : '#554735',
     '#fff8d6',
     '#726444',
     1.01,
+    isLevelZero(id) ? 2.68 : 3.08,
   );
 }
 
@@ -492,7 +493,7 @@ const finishImages = new Map<string, HTMLCanvasElement>();
 // The campaign's office finishes combine the printed stock and photographed wear
 // in a single texture. Keep the procedural stock for other palettes and offline loads.
 const officeStock: Partial<Record<Finish,string>> = {
-  paper: '#d2d18a', carpet: '#a18d64', ceiling: '#cec7a1'
+  paper: '#dbc683', carpet: '#cab67a', ceiling: '#ac8b49'
 };
 const bakedOfficeImages = new Map<Finish, Promise<HTMLImageElement>>();
 const readyOfficeImages = new Map<Finish, HTMLImageElement>();

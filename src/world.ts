@@ -1,3 +1,6 @@
+import { officeLamps, officeFixtures } from './world-level-zero';
+import { addHabitableArchitecture } from './habitable-atmosphere';
+import { addPoolroomArchitecture, poolroomWallTexture } from './poolrooms-atmosphere';
 import { addStageDetails } from './stage-details';
 import { hallAir } from './hall-air';
 import { fixtureBank, fluorescentRig } from './fluorescents';
@@ -106,7 +109,7 @@ function batchStaticProps(statics: THREE.Group, root: THREE.Group, kit: ModelKit
 export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmosphere,
   buzz: (pan: number, volume: number) => void = () => {}) {
   scene.userData.isCampaignRoom = true;
-  const projection = profile && stageProjection(profile);
+  const projection = profile && stageProjection(profile, stage.id === 'pool');
   const yellowRooms = isLevelZero(stage.id);
   const style = styleFor(stage.theme, stage.id),
     kit = new ModelKit(),
@@ -131,20 +134,20 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
   const roof = monitor && buildRoofMonitor(kit, statics, root, monitor.x, monitor.z, h,
     style.family === 'garage' ? '#abcdd1' : style.family === 'hotel' ? '#efd1ae' : '#d7e4c8');
   const color = (s: string) => new THREE.Color(s);
-  const fog = color(profile?.haze ?? style.fog).multiplyScalar(style.open ? 0.84 : 0.13),
+  const fog = color(profile?.haze ?? style.fog).multiplyScalar(style.open ? 0.84 : yellowRooms ? .46 : .13),
     nightFog = color('#263642'),
     nightSky = color('#141e30');
   let domeHorizon: THREE.Color | undefined, domeTop: THREE.Color | undefined;
   scene.background = fog.clone();
   scene.fog = new THREE.FogExp2(fog, yellowRooms ? 0.013 : style.open ? 0.018 : style.family === 'blackout' ? 0.063 : 0.033);
   const ambience = new THREE.AmbientLight(
-    profile?.fill ?? (style.family === 'alarm' ? '#ffc7b5' : '#fff8e9'),
-    familyLight(stage) * (style.open ? 0.84 : yellowRooms ? 0.88 : 0.18),
+    stage.id === 'pool' ? '#e5f2eb' : profile?.fill ?? (style.family === 'alarm' ? '#ffc7b5' : '#fff8e9'),
+    familyLight(stage) * (style.open ? 0.84 : yellowRooms ? 1.04 : stage.id === 'pool' ? 1.18 : stage.id === 'garage' ? .34 : .18),
   );
   const sky = new THREE.HemisphereLight(
     profile?.lamp ?? (style.open ? '#e2ebe7' : '#fff9df'),
     profile?.fill ?? (style.open ? '#b2a888' : '#b4ac93'),
-    style.open ? 1.46 : 0.24,
+    style.open ? 1.46 : stage.id === 'pool' ? 1.12 : .24,
   );
   const directional = new THREE.DirectionalLight(
     profile?.lamp ?? (style.open ? '#d8dfcb' : '#e9dabe'),
@@ -186,23 +189,10 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
     temp = new THREE.Vector3();
   let circuitAge = 10,
     apparitionAge = 10;
-  const lamps: { x: number; z: number; yaw?: number }[] = [];
-  for (let z = 0; z < stage.map.length; z++)
+  const lamps: { x: number; z: number; off?: boolean }[] = yellowRooms ? officeLamps(stage, open) : [];
+  for (let z = 0; !yellowRooms && z < stage.map.length; z++)
     for (let x = 0; x < stage.map[z].length; x++) {
       if (!open(x, z) || isOutdoor) continue;
-      if (yellowRooms) {
-        // Each wing has its own ceiling grid, running across its angled doorways.
-        const yaw = stage.id !== 'lobby' ? -0.17 : z >= 24 ? 0.28 : x < 12 ? 0 : x < 34 ? -0.21 : x < 63 ? 0.37 : -0.31;
-        const c = Math.cos(yaw), s = Math.sin(yaw);
-        const u = Math.round((c*x - s*z - 1) / 2) * 2 + 1;
-        const v = Math.round((s*x + c*z) / 3) * 3;
-        const entryRow = stage.id === 'lobby' && z === stage.spawn[1] && x > stage.spawn[0] && x < stage.spawn[0] + 7;
-        const lx = entryRow ? x : c*u + s*v, lz = entryRow ? z : -s*u + c*v;
-        if (Math.round(lx) === x && Math.round(lz) === z &&
-            !crossesPartition(stage.id, lx, lz, lx, lz, .25))
-          lamps.push({ x: lx*TILE, z: lz*TILE, yaw });
-        continue;
-      }
       // Consecutive unpowered banks leave a pocket of darkness visible across a room.
       const brownout = family === 'lobby' && hash(Math.floor(x / 3), Math.floor(z / 3), 98) < 0.41;
       if (brownout && (x !== stage.spawn[0] || z !== stage.spawn[1])) continue;
@@ -217,17 +207,17 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
   const gridWidth = stage.map[0].length;
   const lampGrid = new Map<number, BakedTube[]>();
   for (const p of lamps) {
-    if (family === 'blackout' || (!yellowRooms && fixtureBank(p.x,p.z)) || hash(Math.round(p.x/TILE),Math.round(p.z/TILE),71) > .978) continue;
-    const tube = { x:p.x, z:p.z, ux:Math.sin(p.yaw ?? 0), uz:Math.cos(p.yaw ?? 0) };
+    if (p.off || family === 'blackout' || (!yellowRooms && (fixtureBank(p.x,p.z) || hash(Math.round(p.x/TILE),Math.round(p.z/TILE),71) > .978))) continue;
+    const tube = { x:p.x, z:p.z, ux:0, uz:1 };
     const xi = Math.round(p.x / TILE),
       zi = Math.round(p.z / TILE);
     for (let dz = -2; dz <= 2; dz++)
       for (let dx = -2; dx <= 2; dx++) {
         const tx = xi + dx,
           tz = zi + dz;
-        if (!open(tx, tz) || crossesPartition(stage.id, xi, zi, tx, tz)) continue;
+        if (!open(tx, tz)) continue;
         let clear = true;
-        for (let step = 1; step < 8; step++) {
+        for (let step = 1; !yellowRooms && step < 8; step++) {
           const a = step / 8;
           if (!open(Math.round(xi + dx * a), Math.round(zi + dz * a))) {
             clear = false;
@@ -241,6 +231,55 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
         else lampGrid.set(key, [tube]);
       }
   }
+  // All vertices on the same vertical line share one visibility query. The
+  // incident light can still change with height and the direction of a wall.
+  const officeProbe = new Map<string, { nearest: number; second: number; facing: number }>();
+  function officeShade(x: number, y: number, z: number, normal: Vec, kind: string) {
+    const px = (x + normal[0] * .06) / TILE, pz = (z + normal[2] * .06) / TILE;
+    const key = Math.round(px * 1024) + ',' + Math.round(pz * 1024) + ',' +
+      Math.round(normal[0] * 64) + ',' + Math.round(normal[2] * 64);
+    let probe = officeProbe.get(key);
+    if (!probe) {
+      let nearest = 180, second = 180, facing = 0;
+      const ix = Math.min(stage.map[0].length-1, Math.max(0, Math.round(px)));
+      const iz = Math.min(stage.map.length-1, Math.max(0, Math.round(pz)));
+      for (const lamp of lampGrid.get(iz * gridWidth + ix) ?? []) {
+        const dx = lamp.x - x, dz = lamp.z - z;
+        const ez = Math.max(0, Math.abs(dz) - .56);
+        const distance = dx*dx + ez*ez;
+        if (distance >= second || distance > 60) continue;
+        if (crossesPartition(stage.id, px, pz, lamp.x/TILE, lamp.z/TILE)) continue;
+        const steps = Math.ceil(Math.sqrt(distance) / (TILE * .4));
+        let clear = true;
+        for (let i = 1; i < steps; i++) {
+          const u = i/steps;
+          if (!open(Math.round(px + (lamp.x/TILE-px)*u), Math.round(pz + (lamp.z/TILE-pz)*u))) {
+            clear = false;
+            break;
+          }
+        }
+        if (!clear) continue;
+        if (distance < nearest) {
+          second = nearest;
+          nearest = distance;
+          facing = Math.max(0, (dx*normal[0] + dz*normal[2]) / Math.sqrt(1+distance));
+        } else second = distance;
+      }
+      probe = {nearest, second, facing};
+      officeProbe.set(key, probe);
+    }
+    const bounce = 1 / (1 + probe.second / 11);
+    if (kind === 'ceil') return .54 + .38 / (1 + probe.nearest / 2.8) + .12*bounce;
+    if (kind === 'floor') {
+      // Broad, matte patches of darkened pile cut across the small repeating carpet sheet.
+      const damp = Math.max(0, .5*Math.sin(x*.55 + Math.sin(z*.71)) + .5*Math.cos(z*.83 - x*.24));
+      return (.48 + 1.98 / (1 + probe.nearest / 6.2) + .44*bounce) * (1 - .17*damp*damp);
+    }
+    const drop = h - y;
+    const direct = (1.25 + 1.6 * probe.facing) / (1 + probe.nearest / 6 + drop*drop*.46);
+    const contact = .84 + .16 * Math.min(1, y/.35, (h-y)/.3);
+    return (.32 + direct + .51*bounce) * contact;
+  }
   function shade(
     x: number,
     y: number,
@@ -250,6 +289,12 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
     tx: number,
     tz: number,
   ) {
+    // Sample the same point on both sides of a tile seam. Move wall probes
+    // just inside the room so a partition cannot occlude its own lit face.
+    if (yellowRooms) {
+      const light = officeShade(x, y, z, normal, kind);
+      return kind === 'floor' && tile(tx, tz) === '!' ? light * .13 : light;
+    }
     const lights = lampGrid.get(tz * gridWidth + tx);
     let nearest = 10000,
       second = 10000, incidence = 0;
@@ -311,16 +356,9 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
         (hash(ix, iz + 1, 673) * (1 - u) + hash(ix + 1, iz + 1, 673) * u) * v;
       const k = Math.max(0, Math.min(1, (field - 0.32) * 2.1));
       value *= 0.25 + 0.9 * k;
-      // Low acoustic ceilings bounce warm light back onto the wallpaper.
-      if (yellowRooms) {
-        const fill = kind === 'wall' ? 0.86 : kind === 'ceil' ? 0.54 : 0.41;
-        value += fill * (0.74 + 0.26 * direct);
-        // Spill from the continuous run of panels lights the far side of the opening.
-        const rowX = (x / TILE - stage.spawn[0] - 5.5) / 2.8;
-        const rowZ = (z / TILE - stage.spawn[1]) / 1.8;
-        value += (kind === 'wall' ? 1.45 : 0.65) * Math.exp(-rowX * rowX - rowZ * rowZ);
-      }
     }
+    if (stage.id === 'pool') value += kind === 'ceil' ? .65 : .85;
+    if (stage.id === 'garage') value += kind === 'ceil' ? .16 : .28;
     if (family === 'alarm') value *= 0.73;
     if (family === 'pipes') value *= 0.7;
     if (family === 'suburb' && stage.id === 'suburbs') value *= 0.59;
@@ -362,7 +400,8 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
         const light = shade(x, y, z, N, kind, tx, tz);
         // Cool ambient shadow and warm fixture spill are baked once, including on Standard.
         const spill = Math.min(1,light);
-        s.c.push(light*(.94+.10*spill), light*(.975+.025*spill), light*(1.055-.13*spill));
+        if (yellowRooms) s.c.push(light * 1.05, light * (.90 + .10*spill), light * (.68 + .28*spill));
+        else s.c.push(light*(.94+.10*spill), light*(.975+.025*spill), light*(1.055-.13*spill));
         if (i < du && j < dv) {
           const a = index + j * (du + 1) + i,
             b = a + 1,
@@ -376,7 +415,8 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
   function finish(chunks: SurfaceChunks, kind: Finish | undefined, col: string) {
     if (!chunks.size) return;
     const officeFinish = yellowRooms && (kind === 'paper' || kind === 'carpet' || kind === 'ceiling');
-    const tex = kind ? texture(kind, col, officeFinish) : null;
+    const porcelain = stage.id === 'pool' && chunks === walls;
+    const tex = porcelain ? poolroomWallTexture() : kind ? texture(kind, col, officeFinish) : null;
     if (tex) textures.push(tex);
     const surface = {
       color: kind ? '#ffffff' : col,
@@ -385,12 +425,13 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
     };
     const gloss = kind === 'metal' || kind === 'tile' || kind === 'wood';
     const mat = kind
-      ? surfaceMaterial(kind, { ...surface, bumpMap: tex, bumpScale: officeFinish ? .002 : gloss ? .022 : .035 })
+      ? surfaceMaterial(kind, { ...surface, bumpMap: tex, bumpScale: officeFinish ? .002 : porcelain ? .006 : gloss ? .022 : .035 })
       : new THREE.MeshLambertMaterial(surface);
-    if (kind && !officeFinish && mat instanceof THREE.MeshStandardMaterial) scans.apply(mat, kind, chunks === floors, col);
+    if (kind && !officeFinish && !porcelain && mat instanceof THREE.MeshStandardMaterial) scans.apply(mat, kind, chunks === floors, col);
     const waterChunks: THREE.Mesh[] = [];
     if (kind === 'water') reflection = waterReflection(waterChunks);
-    if (kind === 'water')
+    if (kind === 'water') {
+      mat.customProgramCacheKey = () => stage.id === 'pool' ? 'bathing-pavilion-water' : 'open-water';
       mat.onBeforeCompile = (shader) => {
         shader.uniforms.uWaterTime = clock;
         shader.vertexShader =
@@ -410,6 +451,17 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
         float line=abs(sin(w.x*2.13+sin(w.y*2.08+tm)*1.25+tm*.7)+cos(w.y*2.83+sin(w.x*1.54-tm)*1.65));
         diffuseColor.rgb+=vec3(.036,.084,.072)*(1.-smoothstep(.025,.19,line));
         vec3 eye=normalize(vWaterPos-cameraPosition); vec3 beam=reflect(eye,normalize(vec3(.024*wave.x,1.,.024*wave.y)));
+        ${stage.id === 'pool' ? `
+        // See the bed through shallow water. Refraction displaces the tile joints as the camera moves.
+        vec3 throughWater = refract(eye, normalize(vec3(.023*wave.x,1.,.023*wave.y)), .75);
+        vec2 bed = (w + throughWater.xz*(.43/max(.4,-throughWater.y))) / .24;
+        vec2 joint = abs(fract(bed+.5)-.5) / max(fwidth(bed),vec2(.002));
+        float grout = 1.-smoothstep(.25,1.25,min(joint.x,joint.y));
+        float visibility = smoothstep(.08,.66,-eye.y);
+        diffuseColor.rgb = mix(vec3(.12,.38,.35),vec3(.23,.52,.46),visibility)
+            * (1.-.21*grout*visibility)
+            + vec3(.027,.063,.057)*(1.-smoothstep(.02,.28,line));
+        ` : ''}
         vec2 reflected=w+beam.xz*(4.8/max(.052,beam.y));
         vec2 cell=abs(fract(reflected/6.4+.5)-.5)*6.4;
         float shine=(1.-smoothstep(.25,.46,cell.x))*(1.-smoothstep(.5,.85,cell.y));
@@ -419,6 +471,7 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
           );
         reflection!.prepare(shader);
       };
+    }
     if (chunks === floors && (kind === 'water' || kind === 'concrete')) markWet(mat,kind === 'concrete');
     materials.push(mat);
     if (chunks === walls) mat.shadowSide = THREE.DoubleSide;
@@ -794,7 +847,7 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
             );
       }
       if (!isOutdoor)
-        quad(ceilings, [ox, h + (underMonitor(x, z) ? roofRise : 0), oz], [TILE, 0, 0], [0, 0, TILE], [0, -1, 0], 3, 3, TILE, 'ceil', x, z);
+        quad(ceilings, [ox, h + (underMonitor(x, z) ? roofRise : 0), oz], [TILE, 0, 0], [0, 0, TILE], [0, -1, 0], 3, 3, yellowRooms ? 2.4 : TILE, 'ceil', x, z);
       if (tileType === '=') {
         b('#78664e', cx, 0.025, cz, TILE, 0.05, TILE);
         for (let j = -2; j <= 2; j++)
@@ -816,7 +869,7 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
             cz + (j - 2) * .4, .018, .008, .46 + grain * .5);
           filament.rotation.y = grain * 3.7;
         }
-      } else if (family === 'pool' && !pit) {
+      } else if (family === 'pool' && stage.id !== 'pool' && !pit) {
         if ((x + z) % 4 < 2) {
           const w = 0.12 + rand * 0.35,
             gx = cx + (rand - 0.5) * 1.8,
@@ -870,7 +923,7 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
           rock.rotation.z = Math.PI + 0.14 * Math.sin(x + z + j);
         }
       }
-      if (family === 'garage' && x % 2 === 0 && z % 2 === 1) {
+      if (family === 'garage' && stage.id !== 'garage' && x % 2 === 0 && z % 2 === 1) {
         b('#c1b484', cx, 0.011, cz, 0.058, 0.014, 2.57);
         b('#c1b484', cx + 0.4, 0.012, cz - 1.24, 0.83, 0.014, 0.057);
       }
@@ -893,17 +946,14 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
         let height = h + (underMonitor(x, z) ? roofRise : 0);
         if (family === 'field') height = 0.22;
         if (family === 'sea') height = 0.16;
-        quad(walls, orig, U, [0, height, 0], side, 4, 5, yellowRooms ? 1.32 : style.wall === 'paper' ? 2.35 : TILE, 'wall', x, z);
+        quad(walls, orig, U, [0, height, 0], side, 4, 5, yellowRooms ? 1.5 : style.wall === 'paper' ? 2.35 : TILE, 'wall', x, z);
         const fixtureRoll = hash(x + dx * 3, z + dz * 2, 3);
         if (fixtureRoll > .08 && fixtureRoll < .88)
           loosePaper?.add(wx, wz, dx, dz, x, z, height, shade(wx, h * .55, wz, side, 'wall', x, z));
         const bottom: Vec = [orig[0] - dx * 0.012, 0.002, orig[2] - dz * 0.012];
-        if (!isOutdoor)
+        if (!isOutdoor && !yellowRooms)
           quad(trim, bottom, U, [0, family === 'lobby' ? 0.105 : 0.13, 0], side, 4, 1, 1, 'trim', x, z);
-        if (yellowRooms) {
-          // A narrow ochre moulding runs just above the carpet in the reference rooms.
-          quad(trim, [bottom[0], 0.29, bottom[2]], U, [0, 0.045, 0], side, 4, 1, 1, 'trim', x, z);
-        } else makeArch(wx, wz, dx, dz, fixtureRoll);
+        if (!yellowRooms) makeArch(wx, wz, dx, dz, fixtureRoll);
         if (family === 'suburb') {
           b('#625e50', wx, 3.39, wz, dx ? 0.25 : TILE + 0.12, 0.18, dz ? 0.25 : TILE + 0.12);
           const roof = b(
@@ -960,11 +1010,12 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
         }
       }
     }
+  const officeFixture = yellowRooms ? officeFixtures(kit, statics) : undefined;
   for (let i = 0; i < lamps.length; i++) {
     const { x, z } = lamps[i],
       n = hash(Math.round(x / TILE), Math.round(z / TILE), 71);
     if (family === 'blackout' && i % 13 !== 0) continue;
-    const off = n > 0.978 || family === 'blackout',
+    const off = lamps[i].off ?? (n > 0.978 || family === 'blackout'),
       compact = ['cave', 'pipes', 'utility', 'alarm', 'garden'].includes(family);
     const w = family === 'alarm' ? 1.06 : compact ? 0.23 : 0.75,
       l = family === 'alarm' ? 1.91 : compact ? 0.88 : 1.46,
@@ -973,12 +1024,10 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
     const glow = off ? '#75776a' : (profile?.lamp ?? style.lamp);
     const floor = terrainHeight(stage,x,z);
     const bank = off ? 0 : rig?.add(x, floor+hh-.12, z, hh) ?? 0;
-    if (!off) rig?.bulb(decals.glow(statics, x, hh + .033, z, w, l), bank);
-    if (yellowRooms) {
-      const frame = b('#a99f76', x, hh + .012, z, .68, .032, 1.56);
-      const diffuser = b(off ? '#a9a582' : '#ffffea', x, hh - .008, z, .62, .012, 1.50, !off);
-      frame.rotation.y = diffuser.rotation.y = lamps[i].yaw ?? 0;
-      rig?.bulb(diffuser, bank);
+    if (!off && !yellowRooms) rig?.bulb(decals.glow(statics, x, hh + .033, z, w, l), bank);
+    if (officeFixture) {
+      const face = officeFixture(x, hh, z, off);
+      if (!off) rig?.bulb(face, bank);
       continue;
     }
     b('#716f60', x, hh, z, w + 0.069, 0.052, l + 0.063);
@@ -1079,10 +1128,7 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
     materials.push(paperMat);
   }
   partitionFaces(stage.id, (corner, span, normal, tx, tz) => {
-    quad(walls, corner, span, [0,h,0], normal, 4, 5, 1.32, 'wall', tx, tz);
-    const x = corner[0] + normal[0] * .012, z = corner[2] + normal[2] * .012;
-    quad(trim, [x,.002,z], span, [0,.105,0], normal, 3, 1, 1, 'trim', tx, tz);
-    quad(trim, [x,.29,z], span, [0,.045,0], normal, 3, 1, 1, 'trim', tx, tz);
+    quad(walls, corner, span, [0,h,0], normal, 4, 6, 1.5, 'wall', tx, tz);
   });
   finish(walls, style.wall, style.wc);
   finish(floors, style.floor, style.fc);
@@ -1096,6 +1142,7 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
     style.cc,
   );
   finish(trim, undefined, style.trim);
+  officeProbe.clear();
 
   function alignment(x: number, z: number) {
     const near = DIRS.find(([dx, dz]) => !open(x + dx, z + dz));
@@ -1127,7 +1174,9 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
       terrainHeight(stage, spec.x * TILE, spec.z * TILE),
       spec.z * TILE + pos.dz * offset,
     );
-    group.rotation.y = pos.angle;
+    group.rotation.y = stage.id === 'garage' && model === 'car'
+      ? (spec.z < stage.map.length / 2 ? 0 : Math.PI)
+      : pos.angle;
     group.traverse(part => {
       if (part instanceof THREE.Mesh && !part.material.transparent) {
         part.castShadow = true;
@@ -1158,6 +1207,8 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
   const decay = officeCells.length
     ? buildOfficeDecay(stage, officeCells, kit, statics, root, h, decals.shadowMaterial)
     : undefined;
+  if (stage.id === 'garage') addHabitableArchitecture(stage, kit, statics, h);
+  if (stage.id === 'pool') addPoolroomArchitecture(stage, kit, statics, h);
   const detailAnchors = addStageDetails(stage, kit, statics, decals.plane);
   // Repeated architectural details and loose furniture share a small number of draw calls.
   for (const node of statics.children)
@@ -1170,7 +1221,7 @@ export function buildWorld(scene: THREE.Scene, stage: Stage, profile?: LevelAtmo
     const original = mat.onBeforeCompile.bind(mat);
     const originalKey = mat.customProgramCacheKey();
     const projectSurface = projection && materials.includes(mat) && !(mat instanceof THREE.MeshBasicMaterial);
-    mat.customProgramCacheKey = () => originalKey + '|local-circuit|' + (projectSurface ? profile!.pattern : '');
+    mat.customProgramCacheKey = () => originalKey + '|local-circuit|' + (projectSurface ? profile!.pattern : '') + (stage.id === 'pool' ? '|daylight' : '');
     mat.onBeforeCompile = (shader, renderer) => {
       original(shader, renderer);
       shader.uniforms.uCircuit = circuit;

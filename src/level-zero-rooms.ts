@@ -56,9 +56,26 @@ const upper = suite([.5, 7.8, 13.5, 20, 26, 32, 38.5, 45, 51, 57.5, 64, 70, 76, 
 const records = suite([2.5, 8, 14, 20.5, 27, 34, 40, 47, 52, 59.5, 66, 72, 79, 84, 88.5],
   [32.5, 37.1, 41.5, 45.5], 3);
 
+// Offset returns break up the broad suites at eye level. An L against an
+// existing wall leaves a blind pocket, while its outer face leads to the next bay.
+const returns: Endpoints[] = [
+  [6.45, 10.64, 6.45, 11.45], [6.45, 11.45, 7.08, 11.45],
+  [6.45, 14.05, 6.45, 15.2], [6.45, 14.05, 7.10, 14.05],
+  [10.85, 12.25, 10.85, 13.2], [10.85, 13.2, 11.55, 13.2],
+  [11.75, 14.98, 11.75, 15.88],
+  [10.4, 7.1, 10.4, 8.72], [10.4, 8.72, 11.35, 8.72],
+  [17.2, 6.7, 17.2, 8.1], [17.2, 8.1, 18.1, 8.1],
+  [23.5, 2.1, 23.5, 3.2], [23.5, 3.2, 25.1, 3.2],
+  [35.4, 17.4, 36.6, 17.4], [36.6, 17.4, 36.6, 18.6],
+  [43.4, 4.55, 43.4, 5.9], [44.8, 8, 45.9, 8],
+  [56.4, 16.25, 56.4, 17.7], [56.4, 17.7, 57.15, 17.7],
+  [18.2, 38.8, 19.3, 38.8], [19.3, 38.8, 19.3, 40.15],
+  [51.4, 42.1, 51.4, 43.4], [51.4, 43.4, 52.4, 43.4],
+];
+
 const walls = (segments: Endpoints[]) => segments.map(partition);
 const layouts: Record<string, ReturnType<typeof partition>[]> = {
-  lobby: walls([...upper, ...records]),
+  lobby: walls([...upper, ...records, ...returns]),
   // Leave the marked beam across the service void clear on both banks.
   pitwalk: walls([[5,.5,6.4,2.5], [7.1,3.7,7.5,4.5], [16,.5,17,2], [17,2,19,2.6],
     [20.5,3.1,24.5,4.5], [5.5,14.5,6.5,12.5], [7.2,11.2,7.3,9.5],
@@ -94,9 +111,12 @@ export function partitionsFor(id: string) {
 export function crossesPartition(id: string, x: number, z: number, px: number, pz: number, radius = 0) {
   if (!isLevelZero(id)) return false;
   const padding = halfWall + radius;
-  const travel = Math.max(Math.abs(px-x), Math.abs(pz-z));
-  const candidates = travel + 2*padding <= 1
-    ? localWalls.get(id)!.get(Math.floor(z/bucketSize)*128 + Math.floor(x/bucketSize))
+  const bx = Math.floor(x / bucketSize), bz = Math.floor(z / bucketSize);
+  const margin = 1 - 2 * padding;
+  const local = margin >= 0 && px >= bx*bucketSize-margin && px < (bx+1)*bucketSize+margin &&
+    pz >= bz*bucketSize-margin && pz < (bz+1)*bucketSize+margin;
+  const candidates = local
+    ? localWalls.get(id)!.get(bz*128 + bx)
     : layouts[id];
   if (!candidates) return false;
   for (const w of candidates) {
